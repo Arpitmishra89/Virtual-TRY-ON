@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { Video } from 'lucide-react';
-import { Phase0Renderer } from '../rendering/phase0Renderer';
-import type { CameraResolution, CameraStatus, RendererMetrics } from '../types/ar';
+import { TryOnRenderer, type TelemetrySnapshot } from '../rendering/tryOnRenderer';
+import type { CameraResolution, CameraStatus, PoseError, PoseStatus } from '../types/ar';
+import type { PoseService } from '../vision/poseService';
 
 interface TryOnViewportProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
-  status: CameraStatus;
+  poseService: PoseService | null;
+  poseStatus: PoseStatus;
+  cameraStatus: CameraStatus;
   mirrored: boolean;
+  showLandmarks: boolean;
+  showCalibrationCube: boolean;
   resolution: CameraResolution | null;
-  onMetrics: (metrics: RendererMetrics) => void;
+  onTelemetry: (snapshot: TelemetrySnapshot) => void;
+  onPoseError: (error: PoseError) => void;
   onContextLostChange: (lost: boolean) => void;
 }
 
@@ -18,27 +24,30 @@ interface TryOnViewportProps {
  */
 export function TryOnViewport({
   videoRef,
-  status,
+  poseService,
+  poseStatus,
+  cameraStatus,
   mirrored,
+  showLandmarks,
+  showCalibrationCube,
   resolution,
-  onMetrics,
+  onTelemetry,
+  onPoseError,
   onContextLostChange,
 }: TryOnViewportProps) {
   const outerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rendererRef = useRef<Phase0Renderer | null>(null);
+  const rendererRef = useRef<TryOnRenderer | null>(null);
 
-  const aspectRatio = resolution && resolution.height > 0
-    ? resolution.width / resolution.height
-    : 16 / 9;
+  const aspectRatio =
+    resolution && resolution.height > 0 ? resolution.width / resolution.height : 16 / 9;
 
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 640,
     height: 360,
   });
 
-  // Fit the stage frame inside the available viewport while preserving exact video aspect ratio
   useEffect(() => {
     const outer = outerRef.current;
     if (!outer) {
@@ -75,7 +84,6 @@ export function TryOnViewport({
     return () => observer.disconnect();
   }, [aspectRatio]);
 
-  // Initialize and clean up the Three.js Phase0Renderer independently of React frame updates
   useEffect(() => {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
@@ -83,11 +91,15 @@ export function TryOnViewport({
       return;
     }
 
-    const engine = new Phase0Renderer({
+    const engine = new TryOnRenderer({
       canvas,
       container: stage,
       mirrored,
-      onMetrics,
+      showLandmarks,
+      showCalibrationCube,
+      poseService,
+      onTelemetry,
+      onPoseError,
       onContextLost: () => onContextLostChange(true),
       onContextRestored: () => onContextLostChange(false),
     });
@@ -99,11 +111,33 @@ export function TryOnViewport({
       rendererRef.current = null;
       engine.dispose();
     };
-  }, [onMetrics, onContextLostChange]);
+  }, [onTelemetry, onPoseError, onContextLostChange]);
+
+  useEffect(() => {
+    rendererRef.current?.setPoseService(poseService);
+  }, [poseService]);
+
+  useEffect(() => {
+    rendererRef.current?.setPoseStatus(poseStatus);
+  }, [poseStatus]);
 
   useEffect(() => {
     rendererRef.current?.setMirrored(mirrored);
   }, [mirrored]);
+
+  useEffect(() => {
+    rendererRef.current?.setShowLandmarks(showLandmarks);
+  }, [showLandmarks]);
+
+  useEffect(() => {
+    rendererRef.current?.setShowCalibrationCube(showCalibrationCube);
+  }, [showCalibrationCube]);
+
+  useEffect(() => {
+    rendererRef.current?.setVideoElement(
+      cameraStatus === 'active' ? videoRef.current : null,
+    );
+  }, [cameraStatus, videoRef]);
 
   useEffect(() => {
     rendererRef.current?.resize(stageSize.width, stageSize.height);
@@ -124,12 +158,12 @@ export function TryOnViewport({
           autoPlay
         />
         <canvas ref={canvasRef} className="three-overlay-canvas" />
-        {status !== 'active' ? (
+        {cameraStatus !== 'active' ? (
           <div className="idle-placeholder">
             <Video size={28} color="#38bdf8" aria-hidden="true" />
             <p>
-              Phase 0 Foundation: Click <strong>Start Camera</strong> to display the webcam feed
-              underneath the transparent Three.js WebGL overlay.
+              Phase 1 Pose Detection: Click <strong>Start Camera</strong> to run MediaPipe
+              PoseLandmarker and display all 33 aligned landmarks over your video feed.
             </p>
           </div>
         ) : null}
@@ -137,4 +171,3 @@ export function TryOnViewport({
     </div>
   );
 }
-

@@ -31,6 +31,58 @@ export interface CameraState {
   error: CameraError | null;
 }
 
+export type PoseDelegate = 'GPU' | 'CPU';
+
+export type PoseStatus = 'idle' | 'initializing' | 'ready' | 'error';
+
+export type PoseErrorCode =
+  | 'WASM_LOAD_FAILED'
+  | 'MODEL_LOAD_FAILED'
+  | 'GPU_FALLBACK_FAILED'
+  | 'INFERENCE_FAILED';
+
+export interface PoseError {
+  code: PoseErrorCode;
+  message: string;
+  details?: string;
+}
+
+export interface NormalizedLandmarkPoint {
+  x: number;
+  y: number;
+  z: number;
+  visibility?: number;
+}
+
+export interface MappedLandmark {
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  ndcX: number;
+  ndcY: number;
+  mirroredX: number;
+  visibility: number;
+  isValid: boolean;
+}
+
+export interface TrackedKeypointStatus {
+  index: number;
+  label: string;
+  visible: boolean;
+  visibility: number;
+}
+
+export interface PoseMetrics {
+  status: PoseStatus;
+  delegate: PoseDelegate | null;
+  poseFps: number;
+  inferenceMs: number;
+  hasPose: boolean;
+  visibleLandmarksCount: number;
+  trackedKeypoints: TrackedKeypointStatus[];
+}
+
 export interface RendererMetrics {
   fps: number;
   width: number;
@@ -38,4 +90,3 @@ export interface RendererMetrics {
   dpr: number;
   contextLost: boolean;
 }
-

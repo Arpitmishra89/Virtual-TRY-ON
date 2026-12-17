@@ -20,8 +20,19 @@ vi.mock('three', async () => {
   };
 });
 
+vi.mock('@mediapipe/tasks-vision', () => ({
+  PoseLandmarker: {
+    POSE_CONNECTIONS: [
+      { start: 11, end: 12 },
+      { start: 11, end: 13 },
+      { start: 13, end: 15 },
+    ],
+  },
+}));
+
 import * as THREE from 'three';
-import { Phase0Renderer, RENDERER_MAX_DPR, computeClampedDpr } from '../phase0Renderer';
+import type { PoseService } from '../../vision/poseService';
+import { RENDERER_MAX_DPR, TryOnRenderer, computeClampedDpr } from '../tryOnRenderer';
 
 describe('computeClampedDpr', () => {
   it('caps DPR at RENDERER_MAX_DPR (1.5)', () => {
@@ -32,7 +43,7 @@ describe('computeClampedDpr', () => {
   });
 });
 
-describe('Phase0Renderer', () => {
+describe('TryOnRenderer', () => {
   let disconnectMock: ReturnType<typeof vi.fn>;
   let observeMock: ReturnType<typeof vi.fn>;
 
@@ -73,9 +84,10 @@ describe('Phase0Renderer', () => {
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 42);
     const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
     const boxDisposeSpy = vi.spyOn(THREE.BoxGeometry.prototype, 'dispose');
+    const sphereDisposeSpy = vi.spyOn(THREE.SphereGeometry.prototype, 'dispose');
     const matDisposeSpy = vi.spyOn(THREE.MeshStandardMaterial.prototype, 'dispose');
 
-    const renderer = new Phase0Renderer({
+    const renderer = new TryOnRenderer({
       canvas,
       container,
       mirrored: true,
@@ -94,13 +106,14 @@ describe('Phase0Renderer', () => {
 
     renderer.resize(640, 360);
     expect(mockRendererSetSize).toHaveBeenLastCalledWith(640, 360, false);
-    expect(renderer.getMetrics()).toMatchObject({ width: 640, height: 360 });
+    expect(renderer.getTelemetrySnapshot().renderer).toMatchObject({ width: 640, height: 360 });
 
     renderer.dispose();
     expect(renderer.isDisposed()).toBe(true);
     expect(cancelRafSpy).toHaveBeenCalledWith(42);
     expect(disconnectMock).toHaveBeenCalledTimes(1);
     expect(boxDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(sphereDisposeSpy).toHaveBeenCalledTimes(1);
     expect(matDisposeSpy).toHaveBeenCalledTimes(1);
     expect(mockRendererDispose).toHaveBeenCalledTimes(1);
   });
@@ -111,7 +124,7 @@ describe('Phase0Renderer', () => {
     const onContextLost = vi.fn();
     const onContextRestored = vi.fn();
 
-    const renderer = new Phase0Renderer({
+    const renderer = new TryOnRenderer({
       canvas,
       container,
       onContextLost,
@@ -122,11 +135,73 @@ describe('Phase0Renderer', () => {
     canvas.dispatchEvent(lostEvent);
     expect(lostEvent.defaultPrevented).toBe(true);
     expect(onContextLost).toHaveBeenCalledTimes(1);
-    expect(renderer.getMetrics().contextLost).toBe(true);
+    expect(renderer.getTelemetrySnapshot().renderer.contextLost).toBe(true);
 
     canvas.dispatchEvent(new Event('webglcontextrestored'));
     expect(onContextRestored).toHaveBeenCalledTimes(1);
-    expect(renderer.getMetrics().contextLost).toBe(false);
+    expect(renderer.getTelemetrySnapshot().renderer.contextLost).toBe(false);
+
+    renderer.dispose();
+  });
+
+  it('processes pose landmarks on frame tick and updates tracked keypoint telemetry', () => {
+    const container = document.createElement('div');
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({
+      width: 640,
+      height: 360,
+      top: 0,
+      left: 0,
+      bottom: 360,
+      right: 640,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const canvas = document.createElement('canvas');
+    let rafCallback: FrameRequestCallback | null = null;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallback = cb;
+      return 1;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    const landmarks = Array.from({ length: 33 }, () => ({
+      x: 0.5,
+      y: 0.4,
+      z: 0,
+      visibility: 0.95,
+    }));
+
+    const mockPoseService = {
+      isReady: () => true,
+      getActiveDelegate: () => 'GPU' as const,
+      resetFrameTracking: vi.fn(),
+      detectFrame: vi.fn().mockReturnValue({
+        skipped: false,
+        landmarks,
+        worldLandmarks: [],
+        inferenceMs: 8.4,
+      }),
+    } as unknown as PoseService;
+
+    const renderer = new TryOnRenderer({
+      canvas,
+      container,
+      poseService: mockPoseService,
+    });
+    renderer.setPoseStatus('ready');
+    renderer.setVideoElement(document.createElement('video'));
+    renderer.start();
+
+    expect(rafCallback).not.toBeNull();
+    rafCallback!(performance.now() + 300);
+
+    const telemetry = renderer.getTelemetrySnapshot();
+    expect(telemetry.pose.hasPose).toBe(true);
+    expect(telemetry.pose.visibleLandmarksCount).toBe(33);
+    expect(telemetry.pose.delegate).toBe('GPU');
+    expect(telemetry.pose.trackedKeypoints.every((kp) => kp.visible)).toBe(true);
 
     renderer.dispose();
   });

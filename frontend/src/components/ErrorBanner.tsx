@@ -1,21 +1,40 @@
 import { AlertTriangle } from 'lucide-react';
-import type { CameraError } from '../types/ar';
+import type { CameraError, PoseError } from '../types/ar';
 
 interface ErrorBannerProps {
-  error: CameraError | null;
+  cameraError: CameraError | null;
+  poseError: PoseError | null;
   contextLost: boolean;
   onDismiss: () => void;
 }
 
-export function ErrorBanner({ error, contextLost, onDismiss }: ErrorBannerProps) {
-  if (!error && !contextLost) {
+export function ErrorBanner({
+  cameraError,
+  poseError,
+  contextLost,
+  onDismiss,
+}: ErrorBannerProps) {
+  if (!cameraError && !poseError && !contextLost) {
     return null;
   }
 
-  const title = contextLost ? 'WebGL Context Lost' : `Camera Error (${error?.code})`;
-  const message = contextLost
-    ? 'Graphics context was interrupted by the browser. Waiting for automatic recovery or reload the page.'
-    : error?.message ?? 'An unknown camera error occurred.';
+  let title = 'Error';
+  let message = '';
+  let details: string | undefined;
+
+  if (contextLost) {
+    title = 'WebGL Context Lost';
+    message =
+      'Graphics context was interrupted by the browser. Waiting for automatic recovery or reload the page.';
+  } else if (cameraError) {
+    title = `Camera Error (${cameraError.code})`;
+    message = cameraError.message;
+    details = cameraError.details;
+  } else if (poseError) {
+    title = `Pose Detection Error (${poseError.code})`;
+    message = poseError.message;
+    details = poseError.details;
+  }
 
   return (
     <div className="error-banner" role="alert">
@@ -24,8 +43,8 @@ export function ErrorBanner({ error, contextLost, onDismiss }: ErrorBannerProps)
         <div>
           <div className="error-banner-title">{title}</div>
           <div>{message}</div>
-          {!contextLost && error?.details ? (
-            <div style={{ marginTop: 4, opacity: 0.8, fontSize: 12 }}>{error.details}</div>
+          {details ? (
+            <div style={{ marginTop: 4, opacity: 0.8, fontSize: 12 }}>{details}</div>
           ) : null}
         </div>
       </div>
@@ -37,4 +56,3 @@ export function ErrorBanner({ error, contextLost, onDismiss }: ErrorBannerProps)
     </div>
   );
 }
-

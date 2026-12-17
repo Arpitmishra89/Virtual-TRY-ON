@@ -1,13 +1,23 @@
 import * as THREE from 'three';
 import {
+  buildProceduralGarment,
+  disposeGarmentGroup,
+  setGarmentWireframe,
+  type ProceduralGarmentResult,
+} from '../geometry/garmentBuilder';
+import {
   computeCameraFrustumAtPlane,
   createMappedLandmarkBuffer,
   createTrackedKeypointsBuffer,
   mapPoseLandmarksToScene,
   updateTrackedKeypointsStatus,
 } from '../tracking/landmarkMapper';
+import { PoseLandmarkSmoother } from '../tracking/oneEuroFilter';
 import type {
+  GarmentMetrics,
+  GarmentTemplateId,
   MappedLandmark,
+  OneEuroFilterParams,
   PoseError,
   PoseMetrics,
   PoseStatus,
@@ -16,6 +26,11 @@ import type {
 } from '../types/ar';
 import { POSE_LANDMARK_COUNT } from '../vision/config';
 import type { PoseService } from '../vision/poseService';
+import {
+  computeGarmentPlacement,
+  createGarmentPlacementResult,
+  type GarmentPlacementResult,
+} from './garmentPlacement';
 import { LandmarkOverlay } from './landmarkOverlay';
 
 export const RENDERER_MAX_DPR = 1.5;
@@ -26,6 +41,7 @@ const CAMERA_Z = 4;
 export interface TelemetrySnapshot {
   renderer: RendererMetrics;
   pose: PoseMetrics;
+  garment: GarmentMetrics;
 }
 
 export interface TryOnRendererOptions {
@@ -34,6 +50,10 @@ export interface TryOnRendererOptions {
   mirrored?: boolean;
   showLandmarks?: boolean;
   showCalibrationCube?: boolean;
+  templateId?: GarmentTemplateId;
+  showGarment?: boolean;
+  garmentWireframe?: boolean;
+  filterParams?: Partial<OneEuroFilterParams>;
   poseService?: PoseService | null;
   onTelemetry?: (snapshot: TelemetrySnapshot) => void;
   onPoseError?: (error: PoseError) => void;
@@ -70,7 +90,17 @@ export class TryOnRenderer {
 
   private readonly landmarkOverlay: LandmarkOverlay;
   private readonly mappedLandmarks: MappedLandmark[];
+  private readonly smoothedLandmarks: MappedLandmark[];
   private readonly trackedKeypoints: TrackedKeypointStatus[];
+  private readonly landmarkSmoother: PoseLandmarkSmoother;
+
+  private readonly garmentAnchorGroup: THREE.Group;
+  private readonly garmentCache = new Map<GarmentTemplateId, ProceduralGarmentResult>();
+  private readonly placementScratch: GarmentPlacementResult;
+  private activeTemplateId: GarmentTemplateId;
+  private activeGarment: ProceduralGarmentResult;
+  private showGarment: boolean;
+  private garmentWireframe: boolean;
 
   private readonly onTelemetry?: (snapshot: TelemetrySnapshot) => void;
   private readonly onPoseError?: (error: PoseError) => void;
@@ -109,6 +139,9 @@ export class TryOnRenderer {
     this.container = options.container;
     this.mirrored = options.mirrored ?? true;
     this.showCalibrationCube = options.showCalibrationCube ?? false;
+    this.activeTemplateId = options.templateId ?? 'crewneck';
+    this.showGarment = options.showGarment ?? true;
+    this.garmentWireframe = options.garmentWireframe ?? false;
     this.poseService = options.poseService ?? null;
     this.onTelemetry = options.onTelemetry;
     this.onPoseError = options.onPoseError;
@@ -167,7 +200,20 @@ export class TryOnRenderer {
     this.scene.add(this.landmarkOverlay.group);
 
     this.mappedLandmarks = createMappedLandmarkBuffer(POSE_LANDMARK_COUNT);
+    this.smoothedLandmarks = createMappedLandmarkBuffer(POSE_LANDMARK_COUNT);
     this.trackedKeypoints = createTrackedKeypointsBuffer();
+    this.landmarkSmoother = new PoseLandmarkSmoother(options.filterParams);
+    this.placementScratch = createGarmentPlacementResult();
+
+    // Phase 2 procedural garment anchor group
+    this.garmentAnchorGroup = new THREE.Group();
+    this.garmentAnchorGroup.name = 'GarmentAnchor';
+    this.garmentAnchorGroup.visible = false;
+    this.scene.add(this.garmentAnchorGroup);
+
+    this.activeGarment = this.getOrCreateGarment(this.activeTemplateId);
+    this.activeGarment.group.visible = true;
+    setGarmentWireframe(this.activeGarment.group, this.garmentWireframe);
 
     this.handleContextLost = this.handleContextLost.bind(this);
     this.handleContextRestored = this.handleContextRestored.bind(this);
@@ -223,7 +269,10 @@ export class TryOnRenderer {
   }
 
   public setMirrored(mirrored: boolean): void {
-    this.mirrored = mirrored;
+    if (this.mirrored !== mirrored) {
+      this.mirrored = mirrored;
+      this.landmarkSmoother.reset();
+    }
   }
 
   public isMirrored(): boolean {
@@ -239,12 +288,50 @@ export class TryOnRenderer {
     this.cubeGroup.visible = visible;
   }
 
+  public setTemplate(templateId: GarmentTemplateId): void {
+    if (this.disposed || this.activeTemplateId === templateId) {
+      return;
+    }
+    this.activeGarment.group.visible = false;
+    this.activeTemplateId = templateId;
+    this.activeGarment = this.getOrCreateGarment(templateId);
+    this.activeGarment.group.visible = true;
+    setGarmentWireframe(this.activeGarment.group, this.garmentWireframe);
+
+    if (this.placementScratch.anchored) {
+      this.applyGarmentPlacement();
+    }
+    this.emitTelemetry();
+  }
+
+  public setShowGarment(visible: boolean): void {
+    this.showGarment = visible;
+    this.garmentAnchorGroup.visible = visible && this.placementScratch.anchored;
+    this.emitTelemetry();
+  }
+
+  public setGarmentWireframe(wireframe: boolean): void {
+    this.garmentWireframe = wireframe;
+    setGarmentWireframe(this.activeGarment.group, wireframe);
+  }
+
+  public setFilterParams(params: Partial<OneEuroFilterParams>): void {
+    this.landmarkSmoother.updateParams(params);
+  }
+
   public clearPoseOverlay(): void {
     this.hasPose = false;
     this.visibleLandmarksCount = 0;
     this.currentPoseFps = 0;
     this.lastInferenceMs = 0;
     this.poseFrameCounter = 0;
+    this.placementScratch.visible = false;
+    this.placementScratch.anchored = false;
+    this.placementScratch.hipFallbackActive = false;
+    this.placementScratch.shoulderWidthScene = 0;
+    this.garmentAnchorGroup.visible = false;
+    this.landmarkSmoother.reset();
+
     for (let i = 0; i < this.trackedKeypoints.length; i += 1) {
       this.trackedKeypoints[i].visible = false;
       this.trackedKeypoints[i].visibility = 0;
@@ -303,6 +390,13 @@ export class TryOnRenderer {
         visibleLandmarksCount: this.visibleLandmarksCount,
         trackedKeypoints: this.trackedKeypoints.map((item) => ({ ...item })),
       },
+      garment: {
+        templateId: this.activeTemplateId,
+        visible: this.garmentAnchorGroup.visible,
+        anchored: this.placementScratch.anchored,
+        hipFallbackActive: this.placementScratch.hipFallbackActive,
+        shoulderWidthScene: Number(this.placementScratch.shoulderWidthScene.toFixed(3)),
+      },
     };
   }
 
@@ -325,6 +419,11 @@ export class TryOnRenderer {
     this.canvas.removeEventListener('webglcontextlost', this.handleContextLost);
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+
+    for (const cached of this.garmentCache.values()) {
+      disposeGarmentGroup(cached.group);
+    }
+    this.garmentCache.clear();
 
     this.landmarkOverlay.dispose();
     this.boxGeometry.dispose();
@@ -388,6 +487,10 @@ export class TryOnRenderer {
       if (detection.landmarks.length === 0) {
         this.hasPose = false;
         this.visibleLandmarksCount = 0;
+        this.placementScratch.visible = false;
+        this.placementScratch.anchored = false;
+        this.garmentAnchorGroup.visible = false;
+        this.landmarkSmoother.reset();
         for (let i = 0; i < this.trackedKeypoints.length; i += 1) {
           this.trackedKeypoints[i].visible = false;
           this.trackedKeypoints[i].visibility = 0;
@@ -407,8 +510,10 @@ export class TryOnRenderer {
         },
         this.mappedLandmarks,
       );
-      updateTrackedKeypointsStatus(this.mappedLandmarks, this.trackedKeypoints);
-      this.landmarkOverlay.update(this.mappedLandmarks);
+      this.landmarkSmoother.smooth(this.mappedLandmarks, nowMs, this.smoothedLandmarks);
+      updateTrackedKeypointsStatus(this.smoothedLandmarks, this.trackedKeypoints);
+      this.landmarkOverlay.update(this.smoothedLandmarks);
+      this.applyGarmentPlacement();
     } catch (err) {
       const poseErr: PoseError =
         typeof err === 'object' && err !== null && 'code' in err && 'message' in err
@@ -421,6 +526,44 @@ export class TryOnRenderer {
       this.poseStatus = 'error';
       this.onPoseError?.(poseErr);
     }
+  }
+
+  private getOrCreateGarment(templateId: GarmentTemplateId): ProceduralGarmentResult {
+    const existing = this.garmentCache.get(templateId);
+    if (existing) {
+      return existing;
+    }
+    const built = buildProceduralGarment(templateId);
+    built.group.visible = false;
+    this.garmentAnchorGroup.add(built.group);
+    this.garmentCache.set(templateId, built);
+    return built;
+  }
+
+  private applyGarmentPlacement(): void {
+    computeGarmentPlacement(
+      this.smoothedLandmarks,
+      this.activeGarment.spec,
+      this.placementScratch,
+    );
+
+    if (!this.placementScratch.visible || !this.showGarment) {
+      this.garmentAnchorGroup.visible = false;
+      return;
+    }
+
+    this.garmentAnchorGroup.visible = true;
+    this.garmentAnchorGroup.position.set(
+      this.placementScratch.position.x,
+      this.placementScratch.position.y,
+      this.placementScratch.position.z,
+    );
+    this.garmentAnchorGroup.rotation.set(0, 0, this.placementScratch.rotationZ);
+    this.garmentAnchorGroup.scale.set(
+      this.placementScratch.scale.x,
+      this.placementScratch.scale.y,
+      this.placementScratch.scale.z,
+    );
   }
 
   private emitTelemetry(): void {

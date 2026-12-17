@@ -114,7 +114,7 @@ describe('TryOnRenderer', () => {
     expect(disconnectMock).toHaveBeenCalledTimes(1);
     expect(boxDisposeSpy).toHaveBeenCalledTimes(1);
     expect(sphereDisposeSpy).toHaveBeenCalledTimes(1);
-    expect(matDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(matDisposeSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(mockRendererDispose).toHaveBeenCalledTimes(1);
   });
 
@@ -166,12 +166,11 @@ describe('TryOnRenderer', () => {
     });
     vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
 
-    const landmarks = Array.from({ length: 33 }, () => ({
-      x: 0.5,
-      y: 0.4,
-      z: 0,
-      visibility: 0.95,
-    }));
+    const landmarks = Array.from({ length: 33 }, (_, i) => {
+      if (i === 11) return { x: 0.35, y: 0.35, z: 0, visibility: 0.95 };
+      if (i === 12) return { x: 0.65, y: 0.35, z: 0, visibility: 0.95 };
+      return { x: 0.5, y: 0.4, z: 0, visibility: 0.95 };
+    });
 
     const mockPoseService = {
       isReady: () => true,
@@ -202,6 +201,12 @@ describe('TryOnRenderer', () => {
     expect(telemetry.pose.visibleLandmarksCount).toBe(33);
     expect(telemetry.pose.delegate).toBe('GPU');
     expect(telemetry.pose.trackedKeypoints.every((kp) => kp.visible)).toBe(true);
+    expect(telemetry.garment.anchored).toBe(true);
+    expect(telemetry.garment.visible).toBe(true);
+    expect(telemetry.garment.templateId).toBe('crewneck');
+
+    renderer.setTemplate('longsleeve');
+    expect(renderer.getTelemetrySnapshot().garment.templateId).toBe('longsleeve');
 
     renderer.dispose();
   });

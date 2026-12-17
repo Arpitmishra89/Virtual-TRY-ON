@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Video } from 'lucide-react';
 import { TryOnRenderer, type TelemetrySnapshot } from '../rendering/tryOnRenderer';
-import type { CameraResolution, CameraStatus, PoseError, PoseStatus } from '../types/ar';
+import type {
+  CameraResolution,
+  CameraStatus,
+  GarmentTemplateId,
+  OneEuroFilterParams,
+  PoseError,
+  PoseStatus,
+} from '../types/ar';
 import type { PoseService } from '../vision/poseService';
 
 interface TryOnViewportProps {
@@ -12,6 +19,10 @@ interface TryOnViewportProps {
   mirrored: boolean;
   showLandmarks: boolean;
   showCalibrationCube: boolean;
+  templateId: GarmentTemplateId;
+  showGarment: boolean;
+  garmentWireframe: boolean;
+  filterParams: OneEuroFilterParams;
   resolution: CameraResolution | null;
   onTelemetry: (snapshot: TelemetrySnapshot) => void;
   onPoseError: (error: PoseError) => void;
@@ -30,6 +41,10 @@ export function TryOnViewport({
   mirrored,
   showLandmarks,
   showCalibrationCube,
+  templateId,
+  showGarment,
+  garmentWireframe,
+  filterParams,
   resolution,
   onTelemetry,
   onPoseError,
@@ -97,6 +112,10 @@ export function TryOnViewport({
       mirrored,
       showLandmarks,
       showCalibrationCube,
+      templateId,
+      showGarment,
+      garmentWireframe,
+      filterParams,
       poseService,
       onTelemetry,
       onPoseError,
@@ -134,6 +153,22 @@ export function TryOnViewport({
   }, [showCalibrationCube]);
 
   useEffect(() => {
+    rendererRef.current?.setTemplate(templateId);
+  }, [templateId]);
+
+  useEffect(() => {
+    rendererRef.current?.setShowGarment(showGarment);
+  }, [showGarment]);
+
+  useEffect(() => {
+    rendererRef.current?.setGarmentWireframe(garmentWireframe);
+  }, [garmentWireframe]);
+
+  useEffect(() => {
+    rendererRef.current?.setFilterParams(filterParams);
+  }, [filterParams]);
+
+  useEffect(() => {
     rendererRef.current?.setVideoElement(
       cameraStatus === 'active' ? videoRef.current : null,
     );
@@ -162,8 +197,8 @@ export function TryOnViewport({
           <div className="idle-placeholder">
             <Video size={28} color="#38bdf8" aria-hidden="true" />
             <p>
-              Phase 1 Pose Detection: Click <strong>Start Camera</strong> to run MediaPipe
-              PoseLandmarker and display all 33 aligned landmarks over your video feed.
+              Phase 2 Garment Overlay: Click <strong>Start Camera</strong> to try on
+              procedural T-shirts anchored to your shoulders and torso in real time.
             </p>
           </div>
         ) : null}

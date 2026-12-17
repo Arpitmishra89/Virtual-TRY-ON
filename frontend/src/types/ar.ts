@@ -90,3 +90,19 @@ export interface RendererMetrics {
   dpr: number;
   contextLost: boolean;
 }
+
+export type GarmentTemplateId = 'crewneck' | 'oversized' | 'longsleeve';
+
+export interface OneEuroFilterParams {
+  minCutoff: number;
+  beta: number;
+  dCutoff: number;
+}
+
+export interface GarmentMetrics {
+  templateId: GarmentTemplateId;
+  visible: boolean;
+  anchored: boolean;
+  hipFallbackActive: boolean;
+  shoulderWidthScene: number;
+}

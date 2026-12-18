@@ -628,6 +628,7 @@ export function buildProceduralGarment(templateId: GarmentTemplateId): Procedura
     metalness: spec.metalness,
     side: THREE.DoubleSide,
   });
+  fabricMaterial.userData.defaultMap = fabricTexture;
 
   const trimMaterial = new THREE.MeshStandardMaterial({
     color: spec.trimColor,
@@ -635,6 +636,7 @@ export function buildProceduralGarment(templateId: GarmentTemplateId): Procedura
     metalness: spec.metalness,
     side: THREE.DoubleSide,
   });
+  trimMaterial.userData.defaultTrimColor = spec.trimColor;
 
   const torsoPart = buildTorsoPartData(spec);
   const leftSleevePart = buildSleevePartData(spec, 'left');
@@ -668,6 +670,33 @@ export function buildProceduralGarment(templateId: GarmentTemplateId): Procedura
     bones,
     elbowOffsetCanonical: ELBOW_OFFSET_CANONICAL,
   };
+}
+
+export function applyGarmentMaterialTexture(
+  group: THREE.Group,
+  customTexture: THREE.Texture | null,
+  trimColorHex?: string | null,
+): void {
+  group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) {
+      return;
+    }
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const fabricMat = mats[0];
+    if (fabricMat instanceof THREE.MeshStandardMaterial) {
+      const defaultMap = fabricMat.userData.defaultMap as THREE.Texture | undefined;
+      fabricMat.map = customTexture ?? defaultMap ?? null;
+      fabricMat.needsUpdate = true;
+    }
+    const trimMat = mats[1];
+    if (trimMat instanceof THREE.MeshStandardMaterial) {
+      const defaultHex = trimMat.userData.defaultTrimColor as string | undefined;
+      const targetColor = customTexture && trimColorHex ? trimColorHex : defaultHex;
+      if (targetColor) {
+        trimMat.color.set(targetColor);
+      }
+    }
+  });
 }
 
 export function setGarmentWireframe(group: THREE.Group, wireframe: boolean): void {
@@ -704,9 +733,17 @@ export function disposeGarmentGroup(group: THREE.Group): void {
         }
         disposedMaterials.add(mat);
         if (mat instanceof THREE.MeshStandardMaterial) {
+          const defaultMap = mat.userData.defaultMap as THREE.Texture | undefined;
+          if (defaultMap && !disposedTextures.has(defaultMap)) {
+            disposedTextures.add(defaultMap);
+            defaultMap.dispose();
+          }
           if (mat.map && !disposedTextures.has(mat.map)) {
-            disposedTextures.add(mat.map);
-            mat.map.dispose();
+            // Only dispose procedural/garment-owned map; external merchant textures are disposed by renderer cache
+            if (mat.map === defaultMap) {
+              disposedTextures.add(mat.map);
+              mat.map.dispose();
+            }
           }
           if (mat.normalMap && !disposedTextures.has(mat.normalMap)) {
             disposedTextures.add(mat.normalMap);

@@ -2,6 +2,7 @@ import type { Landmark } from '@mediapipe/tasks-vision';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  applyGarmentMaterialTexture,
   buildProceduralGarment,
   disposeGarmentGroup,
   setGarmentWireframe,
@@ -133,8 +134,14 @@ export class TryOnRenderer {
 
   private readonly garmentAnchorGroup: THREE.Group;
   private readonly garmentCache = new Map<GarmentTemplateId, ProceduralGarmentResult>();
+  private readonly uvAlignedCache = new Map<GarmentTemplateId, ProceduralGarmentResult>();
   private readonly glbCheckedTemplates = new Set<GarmentTemplateId>();
   private readonly rigHelpers = new Map<GarmentTemplateId, THREE.SkeletonHelper>();
+  private readonly uvAlignedHelpers = new Map<GarmentTemplateId, THREE.SkeletonHelper>();
+  private readonly customTextureCache = new Map<string, THREE.Texture>();
+  private readonly textureLoader = new THREE.TextureLoader();
+  private activeCustomTextureUrl: string | null = null;
+  private activeCustomDominantColor: string | null = null;
   private readonly placementScratch: GarmentPlacementResult;
   private readonly placementStabilityState: PlacementStabilityState = createPlacementStabilityState();
   private readonly rigSolverState: RigSolverState = createRigSolverState();
@@ -409,21 +416,48 @@ export class TryOnRenderer {
     if (this.disposed || this.activeTemplateId === templateId) {
       return;
     }
-    this.activeGarment.group.visible = false;
-    const prevHelper = this.rigHelpers.get(this.activeTemplateId);
-    if (prevHelper) {
-      prevHelper.visible = false;
-    }
-
+    this.hideActiveGarmentAndHelpers();
     this.activeTemplateId = templateId;
-    this.activeGarment = this.getOrCreateGarment(templateId);
-    this.activeGarment.group.visible = true;
-    const nextHelper = this.rigHelpers.get(templateId);
-    if (nextHelper) {
-      nextHelper.visible = this.showRigSkeleton;
+    this.activateResolvedGarment();
+    if (this.activeCustomTextureUrl) {
+      this.applyCurrentCustomTexture();
+    } else {
+      applyGarmentMaterialTexture(this.activeGarment.group, null);
     }
-    setGarmentWireframe(this.activeGarment.group, this.garmentWireframe);
 
+    if (this.placementScratch.anchored) {
+      this.applyGarmentPlacement();
+    }
+    this.emitTelemetry();
+  }
+
+  public setCustomTexture(textureUrl: string | null, dominantColor: string | null = null): void {
+    if (this.disposed) {
+      return;
+    }
+    if (
+      this.activeCustomTextureUrl === textureUrl &&
+      this.activeCustomDominantColor === dominantColor
+    ) {
+      return;
+    }
+
+    this.activeCustomTextureUrl = textureUrl;
+    this.activeCustomDominantColor = dominantColor;
+
+    this.hideActiveGarmentAndHelpers();
+    this.activateResolvedGarment();
+
+    if (!textureUrl) {
+      applyGarmentMaterialTexture(this.activeGarment.group, null);
+      if (this.placementScratch.anchored) {
+        this.applyGarmentPlacement();
+      }
+      this.emitTelemetry();
+      return;
+    }
+
+    this.applyCurrentCustomTexture();
     if (this.placementScratch.anchored) {
       this.applyGarmentPlacement();
     }
@@ -448,7 +482,13 @@ export class TryOnRenderer {
 
   public setShowRigSkeleton(visible: boolean): void {
     this.showRigSkeleton = visible;
-    const activeHelper = this.rigHelpers.get(this.activeTemplateId);
+    for (const helper of this.rigHelpers.values()) {
+      helper.visible = false;
+    }
+    for (const helper of this.uvAlignedHelpers.values()) {
+      helper.visible = false;
+    }
+    const activeHelper = this.getActiveRigHelper();
     if (activeHelper) {
       activeHelper.visible = visible && this.garmentAnchorGroup.visible;
     }
@@ -490,6 +530,9 @@ export class TryOnRenderer {
     this.lastWorldLandmarks = [];
     this.garmentAnchorGroup.visible = false;
     for (const helper of this.rigHelpers.values()) {
+      helper.visible = false;
+    }
+    for (const helper of this.uvAlignedHelpers.values()) {
       helper.visible = false;
     }
     this.landmarkSmoother.reset();
@@ -610,10 +653,25 @@ export class TryOnRenderer {
     }
     this.rigHelpers.clear();
 
+    for (const helper of this.uvAlignedHelpers.values()) {
+      helper.dispose();
+    }
+    this.uvAlignedHelpers.clear();
+
     for (const cached of this.garmentCache.values()) {
       disposeGarmentGroup(cached.group);
     }
     this.garmentCache.clear();
+
+    for (const cached of this.uvAlignedCache.values()) {
+      disposeGarmentGroup(cached.group);
+    }
+    this.uvAlignedCache.clear();
+
+    for (const tex of this.customTextureCache.values()) {
+      tex.dispose();
+    }
+    this.customTextureCache.clear();
 
     this.foregroundCompositor.dispose();
     this.occlusionManager.dispose();
@@ -707,7 +765,7 @@ export class TryOnRenderer {
       this.renderer.render(this.scene, this.camera);
     }
 
-    const activeHelper = this.rigHelpers.get(this.activeTemplateId);
+    const activeHelper = this.getActiveRigHelper();
     const hasDebugOverlay =
       this.showCalibrationCube ||
       this.landmarkOverlay.isVisible() ||
@@ -785,6 +843,9 @@ export class TryOnRenderer {
           this.lastWorldLandmarks = [];
           this.garmentAnchorGroup.visible = false;
           for (const helper of this.rigHelpers.values()) {
+            helper.visible = false;
+          }
+          for (const helper of this.uvAlignedHelpers.values()) {
             helper.visible = false;
           }
           this.landmarkSmoother.reset();
@@ -872,7 +933,8 @@ export class TryOnRenderer {
       }
 
       const isActive = this.activeTemplateId === templateId;
-      glbGarment.group.visible = isActive;
+      const usingCustomOnGlb = isActive && this.activeCustomTextureUrl !== null;
+      glbGarment.group.visible = isActive && !usingCustomOnGlb;
       this.garmentAnchorGroup.add(glbGarment.group);
       setGarmentWireframe(glbGarment.group, this.garmentWireframe);
 
@@ -880,12 +942,16 @@ export class TryOnRenderer {
         ? glbGarment.bones.Root
         : glbGarment.skinnedMesh;
       const helper = new THREE.SkeletonHelper(helperTarget);
-      helper.visible = isActive && this.showRigSkeleton && this.garmentAnchorGroup.visible;
+      helper.visible =
+        isActive &&
+        !usingCustomOnGlb &&
+        this.showRigSkeleton &&
+        this.garmentAnchorGroup.visible;
       this.overlayScene.add(helper);
       this.rigHelpers.set(templateId, helper);
 
       this.garmentCache.set(templateId, glbGarment);
-      if (isActive) {
+      if (isActive && !usingCustomOnGlb) {
         this.activeGarment = glbGarment;
         if (this.placementScratch.anchored) {
           this.applyGarmentPlacement();
@@ -894,6 +960,93 @@ export class TryOnRenderer {
     } catch {
       // Keep procedural SkinnedMesh fallback silently if optional .glb fails to load
     }
+  }
+
+  private hideActiveGarmentAndHelpers(): void {
+    this.activeGarment.group.visible = false;
+    for (const helper of this.rigHelpers.values()) {
+      helper.visible = false;
+    }
+    for (const helper of this.uvAlignedHelpers.values()) {
+      helper.visible = false;
+    }
+  }
+
+  private getOrCreateUvAlignedGarment(templateId: GarmentTemplateId): ProceduralGarmentResult {
+    const primary = this.getOrCreateGarment(templateId);
+    if (!primary.group.name.startsWith('GlbGarment_')) {
+      return primary;
+    }
+
+    const existingFallback = this.uvAlignedCache.get(templateId);
+    if (existingFallback) {
+      return existingFallback;
+    }
+
+    const built = buildProceduralGarment(templateId);
+    built.group.visible = false;
+    this.garmentAnchorGroup.add(built.group);
+
+    const helper = new THREE.SkeletonHelper(built.skinnedMesh);
+    helper.visible = false;
+    this.overlayScene.add(helper);
+    this.uvAlignedHelpers.set(templateId, helper);
+    this.uvAlignedCache.set(templateId, built);
+    return built;
+  }
+
+  private activateResolvedGarment(): void {
+    this.activeGarment =
+      this.activeCustomTextureUrl !== null
+        ? this.getOrCreateUvAlignedGarment(this.activeTemplateId)
+        : this.getOrCreateGarment(this.activeTemplateId);
+
+    this.activeGarment.group.visible = true;
+    setGarmentWireframe(this.activeGarment.group, this.garmentWireframe);
+
+    const activeHelper = this.getActiveRigHelper();
+    if (activeHelper) {
+      activeHelper.visible = this.showRigSkeleton && this.garmentAnchorGroup.visible;
+    }
+  }
+
+  private getActiveRigHelper(): THREE.SkeletonHelper | undefined {
+    const primary = this.garmentCache.get(this.activeTemplateId);
+    if (this.activeCustomTextureUrl !== null && primary?.group.name.startsWith('GlbGarment_')) {
+      return this.uvAlignedHelpers.get(this.activeTemplateId);
+    }
+    return this.rigHelpers.get(this.activeTemplateId);
+  }
+
+  private applyCurrentCustomTexture(): void {
+    const url = this.activeCustomTextureUrl;
+    if (!url) {
+      return;
+    }
+
+    const cached = this.customTextureCache.get(url);
+    if (cached) {
+      applyGarmentMaterialTexture(this.activeGarment.group, cached, this.activeCustomDominantColor);
+      return;
+    }
+
+    const targetTemplate = this.activeTemplateId;
+    const dominantColor = this.activeCustomDominantColor;
+    this.textureLoader.load(url, (loadedTex) => {
+      if (this.disposed) {
+        loadedTex.dispose();
+        return;
+      }
+      loadedTex.colorSpace = THREE.SRGBColorSpace;
+      loadedTex.wrapS = THREE.RepeatWrapping;
+      loadedTex.wrapT = THREE.ClampToEdgeWrapping;
+      loadedTex.needsUpdate = true;
+      this.customTextureCache.set(url, loadedTex);
+
+      if (this.activeCustomTextureUrl === url && this.activeTemplateId === targetTemplate) {
+        applyGarmentMaterialTexture(this.activeGarment.group, loadedTex, dominantColor);
+      }
+    });
   }
 
   private applyGarmentPlacement(): void {
@@ -925,7 +1078,7 @@ export class TryOnRenderer {
     );
 
     this.garmentAnchorGroup.visible = true;
-    const helper = this.rigHelpers.get(this.activeTemplateId);
+    const helper = this.getActiveRigHelper();
     if (helper) {
       helper.visible = this.showRigSkeleton;
     }

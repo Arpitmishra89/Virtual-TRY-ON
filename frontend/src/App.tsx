@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { deleteMerchantGarment, listMerchantGarments } from './api/merchantClient';
 import { CameraControls } from './components/CameraControls';
 import { DebugHud } from './components/DebugHud';
 import { ErrorBanner } from './components/ErrorBanner';
+import { MerchantUploadDrawer } from './components/MerchantUploadDrawer';
 import { TemplateSelector } from './components/TemplateSelector';
 import { TryOnViewport } from './components/TryOnViewport';
 import { WebcamService, classifyCameraError } from './input/webcamService';
@@ -11,6 +13,7 @@ import { DEFAULT_ONE_EURO_PARAMS } from './tracking/oneEuroFilter';
 import type {
   CameraState,
   GarmentTemplateId,
+  MerchantGarment,
   OneEuroFilterParams,
   PoseError,
   PoseModelVariant,
@@ -88,6 +91,12 @@ export function App() {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
 
   const [templateId, setTemplateId] = useState<GarmentTemplateId>('crewneck');
+  const [merchantGarments, setMerchantGarments] = useState<MerchantGarment[]>([]);
+  const [selectedMerchantGarment, setSelectedMerchantGarment] = useState<MerchantGarment | null>(
+    null,
+  );
+  const [backendOnline, setBackendOnline] = useState(false);
+  const [uploadDrawerOpen, setUploadDrawerOpen] = useState(false);
   const [showGarment, setShowGarment] = useState(true);
   const [garmentWireframe, setGarmentWireframe] = useState(false);
   const [showRigSkeleton, setShowRigSkeleton] = useState(false);
@@ -292,6 +301,52 @@ export function App() {
 
   // Lazy-load ImageSegmenter only after camera & PoseLandmarker are live
   useEffect(() => {
+    let active = true;
+    void listMerchantGarments().then(({ online, garments }) => {
+      if (!active) {
+        return;
+      }
+      setBackendOnline(online);
+      setMerchantGarments(garments);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSelectBuiltInTemplate = useCallback((nextId: GarmentTemplateId) => {
+    setSelectedMerchantGarment(null);
+    setTemplateId(nextId);
+  }, []);
+
+  const handleSelectMerchantGarment = useCallback((garment: MerchantGarment) => {
+    setTemplateId(garment.template_id);
+    setSelectedMerchantGarment(garment);
+    setShowGarment(true);
+  }, []);
+
+  const handleMerchantUploaded = useCallback((garment: MerchantGarment) => {
+    setBackendOnline(true);
+    setMerchantGarments((prev) => [garment, ...prev.filter((item) => item.id !== garment.id)]);
+    setTemplateId(garment.template_id);
+    setSelectedMerchantGarment(garment);
+    setShowGarment(true);
+  }, []);
+
+  const handleDeleteMerchantGarment = useCallback(async (garmentId: string) => {
+    try {
+      await deleteMerchantGarment(garmentId);
+      setMerchantGarments((prev) => prev.filter((item) => item.id !== garmentId));
+      setSelectedMerchantGarment((prev) => (prev?.id === garmentId ? null : prev));
+    } catch {
+      // Refresh catalog status silently if delete failed due to server disconnect
+      const refreshed = await listMerchantGarments();
+      setBackendOnline(refreshed.online);
+      setMerchantGarments(refreshed.garments);
+    }
+  }, []);
+
+  useEffect(() => {
     if (
       enableSegmentation &&
       cameraState.status === 'active' &&
@@ -307,6 +362,52 @@ export function App() {
     segmenterStatus,
     ensureSegmenterInitialized,
   ]);
+
+  useEffect(() => {
+    let active = true;
+    void listMerchantGarments().then(({ online, garments }) => {
+      if (!active) {
+        return;
+      }
+      setBackendOnline(online);
+      setMerchantGarments(garments);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSelectBuiltInTemplate = useCallback((nextId: GarmentTemplateId) => {
+    setSelectedMerchantGarment(null);
+    setTemplateId(nextId);
+  }, []);
+
+  const handleSelectMerchantGarment = useCallback((garment: MerchantGarment) => {
+    setTemplateId(garment.template_id);
+    setSelectedMerchantGarment(garment);
+    setShowGarment(true);
+  }, []);
+
+  const handleMerchantUploaded = useCallback((garment: MerchantGarment) => {
+    setBackendOnline(true);
+    setMerchantGarments((prev) => [garment, ...prev.filter((item) => item.id !== garment.id)]);
+    setTemplateId(garment.template_id);
+    setSelectedMerchantGarment(garment);
+    setShowGarment(true);
+  }, []);
+
+  const handleDeleteMerchantGarment = useCallback(async (garmentId: string) => {
+    try {
+      await deleteMerchantGarment(garmentId);
+      setMerchantGarments((prev) => prev.filter((item) => item.id !== garmentId));
+      setSelectedMerchantGarment((prev) => (prev?.id === garmentId ? null : prev));
+    } catch {
+      // Refresh catalog status silently if delete failed due to server disconnect
+      const refreshed = await listMerchantGarments();
+      setBackendOnline(refreshed.online);
+      setMerchantGarments(refreshed.garments);
+    }
+  }, []);
 
   useEffect(() => {
     const webcam = new WebcamService();
@@ -334,7 +435,7 @@ export function App() {
     <main className="app-shell">
       <header className="app-header">
         <div className="brand-group">
-          <span className="brand-badge">Phase 4 · Full Occlusion</span>
+          <span className="brand-badge">Phase 5 · Live AR + Merchant UV</span>
           <h1 className="app-title">Live AR Virtual Try-On</h1>
         </div>
 
@@ -382,6 +483,8 @@ export function App() {
         visualizeOccluders={visualizeOccluders}
         enableSegmentation={enableSegmentation}
         debugMaskPreview={debugMaskPreview}
+        customTextureUrl={selectedMerchantGarment?.texture_url ?? null}
+        customDominantColor={selectedMerchantGarment?.dominant_color ?? null}
         poseLocked={telemetry.garment.anchored}
         filterParams={filterParams}
         resolution={cameraState.resolution}
@@ -393,9 +496,24 @@ export function App() {
 
       <TemplateSelector
         selectedTemplate={templateId}
+        selectedMerchantId={selectedMerchantGarment?.id ?? null}
+        merchantGarments={merchantGarments}
+        backendOnline={backendOnline}
+        uploadDrawerOpen={uploadDrawerOpen}
         showGarment={showGarment}
-        onSelectTemplate={setTemplateId}
+        onSelectTemplate={handleSelectBuiltInTemplate}
+        onSelectMerchantGarment={handleSelectMerchantGarment}
+        onDeleteMerchantGarment={(id) => void handleDeleteMerchantGarment(id)}
+        onToggleUploadDrawer={() => setUploadDrawerOpen((prev) => !prev)}
         onToggleGarment={() => setShowGarment((prev) => !prev)}
+      />
+
+      <MerchantUploadDrawer
+        open={uploadDrawerOpen}
+        defaultTemplateId={templateId}
+        backendOnline={backendOnline}
+        onClose={() => setUploadDrawerOpen(false)}
+        onUploaded={handleMerchantUploaded}
       />
 
       <DebugHud

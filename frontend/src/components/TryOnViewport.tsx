@@ -31,6 +31,8 @@ interface TryOnViewportProps {
   visualizeOccluders: boolean;
   enableSegmentation: boolean;
   debugMaskPreview: boolean;
+  customTextureUrl: string | null;
+  customDominantColor: string | null;
   poseLocked: boolean;
   filterParams: OneEuroFilterParams;
   resolution: CameraResolution | null;
@@ -62,6 +64,8 @@ export function TryOnViewport({
   visualizeOccluders,
   enableSegmentation,
   debugMaskPreview,
+  customTextureUrl,
+  customDominantColor,
   poseLocked,
   filterParams,
   resolution,
@@ -190,6 +194,10 @@ export function TryOnViewport({
   useEffect(() => {
     rendererRef.current?.setTemplate(templateId);
   }, [templateId]);
+
+  useEffect(() => {
+    rendererRef.current?.setCustomTexture(customTextureUrl, customDominantColor);
+  }, [customTextureUrl, customDominantColor]);
 
   useEffect(() => {
     rendererRef.current?.setShowGarment(showGarment);

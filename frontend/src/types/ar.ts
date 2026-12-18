@@ -130,3 +130,15 @@ export interface SegmentationMetrics {
   inferenceMs: number;
   iosSafeguardActive: boolean;
 }
+
+export interface MerchantGarment {
+  id: string;
+  name: string;
+  template_id: GarmentTemplateId;
+  texture_url: string;
+  thumbnail_url: string;
+  dominant_color: string;
+  width: number;
+  height: number;
+  created_at: string;
+}

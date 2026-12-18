@@ -62,6 +62,16 @@ ThreeJs/
         │   └── __tests__/
         │       ├── landmarkMapper.test.ts
         │       └── oneEuroFilter.test.ts
+        ├── fitting/
+        │   ├── types.ts
+        │   ├── bodyMeasurements.ts
+        │   ├── bodyProfileEstimator.ts
+        │   ├── fitPresets.ts
+        │   ├── fitSolver.ts
+        │   ├── garmentConstraints.ts
+        │   ├── deformationSolver.ts
+        │   ├── fittingManager.ts
+        │   └── __tests__/fittingEngine.test.ts
         ├── geometry/
         │   ├── garmentTemplates.ts
         │   ├── garmentTexture.ts

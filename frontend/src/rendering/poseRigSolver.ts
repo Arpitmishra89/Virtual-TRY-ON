@@ -1,3 +1,4 @@
+import type { BoneDeformationAdjustment } from '../fitting/types';
 import type { GarmentBoneMap } from '../geometry/garmentBuilder';
 import type { GarmentTemplateSpec } from '../geometry/garmentTemplates';
 import type { MappedLandmark, NormalizedLandmarkPoint } from '../types/ar';
@@ -301,6 +302,21 @@ const SCRATCH_RIG_STATE = createRigSolverState();
  * Left/RightShoulder, Left/RightUpperArm, Left/RightForearm) from smoothed
  * MediaPipe pose landmarks without per-frame allocations.
  */
+interface BonePositionTarget {
+  position: { x: number; y: number; z: number; set: (x: number, y: number, z: number) => void };
+  userData: Record<string, unknown>;
+}
+
+function getBaseBonePosition(bone: BonePositionTarget): { x: number; y: number; z: number } {
+  const existing = bone.userData.baseBonePos as { x: number; y: number; z: number } | undefined;
+  if (existing) {
+    return existing;
+  }
+  const captured = { x: bone.position.x, y: bone.position.y, z: bone.position.z };
+  bone.userData.baseBonePos = captured;
+  return captured;
+}
+
 export function updateGarmentRigFromLandmarks(
   landmarks: ReadonlyArray<MappedLandmark>,
   placement: GarmentPlacementResult,
@@ -308,6 +324,7 @@ export function updateGarmentRigFromLandmarks(
   bones: GarmentBoneMap,
   rigState?: RigSolverState,
   worldLandmarks?: ReadonlyArray<NormalizedLandmarkPoint>,
+  deformation?: BoneDeformationAdjustment,
 ): void {
   if (!placement.anchored) {
     return;
@@ -500,4 +517,43 @@ export function updateGarmentRigFromLandmarks(
     bones.RightUpperArm,
     bones.RightForearm,
   );
+
+  // 4. Apply non-destructive fitting bone-scale and clavicle relief deformations
+  const leftBase = getBaseBonePosition(bones.LeftShoulder);
+  const rightBase = getBaseBonePosition(bones.RightShoulder);
+  if (deformation) {
+    bones.Chest.scale.set(
+      deformation.chestScaleX,
+      deformation.chestScaleY,
+      deformation.chestScaleZ,
+    );
+    bones.Spine.scale.set(deformation.spineScaleX, 1, 1);
+    bones.LeftShoulder.position.set(
+      leftBase.x - deformation.shoulderSpreadDeltaX,
+      leftBase.y + deformation.clavicleLiftY,
+      leftBase.z,
+    );
+    bones.RightShoulder.position.set(
+      rightBase.x + deformation.shoulderSpreadDeltaX,
+      rightBase.y + deformation.clavicleLiftY,
+      rightBase.z,
+    );
+    bones.LeftUpperArm.scale.set(
+      deformation.sleeveLengthScale,
+      deformation.sleeveRadiusScale,
+      deformation.sleeveRadiusScale,
+    );
+    bones.RightUpperArm.scale.set(
+      deformation.sleeveLengthScale,
+      deformation.sleeveRadiusScale,
+      deformation.sleeveRadiusScale,
+    );
+  } else {
+    bones.Chest.scale.set(1, 1, 1);
+    bones.Spine.scale.set(1, 1, 1);
+    bones.LeftShoulder.position.set(leftBase.x, leftBase.y, leftBase.z);
+    bones.RightShoulder.position.set(rightBase.x, rightBase.y, rightBase.z);
+    bones.LeftUpperArm.scale.set(1, 1, 1);
+    bones.RightUpperArm.scale.set(1, 1, 1);
+  }
 }

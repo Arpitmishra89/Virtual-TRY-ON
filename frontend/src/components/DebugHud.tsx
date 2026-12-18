@@ -240,6 +240,10 @@ export function DebugHud({
             <span>
               Template: <strong>{garment.templateId}</strong>
             </span>
+            <span>
+              Fit Engine: <strong>{garment.fitPreset}</strong> (conf{' '}
+              <strong>{Math.round(garment.fittingConfidence * 100)}%</strong>)
+            </span>
           </div>
 
           <div className="filter-sliders">

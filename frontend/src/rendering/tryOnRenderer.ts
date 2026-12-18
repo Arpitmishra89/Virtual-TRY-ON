@@ -1,6 +1,7 @@
 import type { Landmark } from '@mediapipe/tasks-vision';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { FittingManager } from '../fitting/fittingManager';
 import {
   applyGarmentMaterialTexture,
   buildProceduralGarment,
@@ -156,6 +157,7 @@ export class TryOnRenderer {
   private readonly placementScratch: GarmentPlacementResult;
   private readonly placementStabilityState: PlacementStabilityState = createPlacementStabilityState();
   private readonly rigSolverState: RigSolverState = createRigSolverState();
+  private readonly fittingManager: FittingManager;
   private activeTemplateId: GarmentTemplateId;
   private activeGarment: ProceduralGarmentResult;
   private showGarment: boolean;
@@ -202,6 +204,7 @@ export class TryOnRenderer {
   private maxDpr = RENDERER_MAX_DPR;
   private dpr = 1;
   private fitScaleMultiplier = 1;
+  private lastDtSec = 1 / 60;
   private frustumHalfWidth = 1;
   private frustumHalfHeight = 1;
   private mirrored: boolean;
@@ -330,6 +333,10 @@ export class TryOnRenderer {
     this.activeGarment.group.visible = true;
     setGarmentWireframe(this.activeGarment.group, this.garmentWireframe);
 
+    this.fittingManager = new FittingManager(this.activeTemplateId);
+    this.fittingManager.setMirrored(this.mirrored);
+    this.fittingManager.initialize();
+
     this.handleContextLost = this.handleContextLost.bind(this);
     this.handleContextRestored = this.handleContextRestored.bind(this);
     this.handleVisibilityChange = this.handleVisibilityChange.bind(this);
@@ -403,14 +410,18 @@ export class TryOnRenderer {
   }
 
   public setFitSize(fitSize: FitSize): void {
-    const nextMult = fitSize === 'slim' ? 0.93 : fitSize === 'relaxed' ? 1.08 : 1.0;
-    if (this.fitScaleMultiplier === nextMult) {
+    const nextMult =
+      fitSize === 'slim' ? 0.93 : fitSize === 'relaxed' ? 1.08 : fitSize === 'oversized' ? 1.15 : 1.0;
+    const presetChanged = this.fittingManager.getFitPreset() !== fitSize;
+    if (this.fitScaleMultiplier === nextMult && !presetChanged) {
       return;
     }
     this.fitScaleMultiplier = nextMult;
+    this.fittingManager.setFitPreset(fitSize);
     if (this.placementScratch.anchored) {
       this.applyGarmentPlacement();
     }
+    this.emitTelemetry();
   }
 
   public captureSnapshotDataUrl(): string | null {
@@ -484,6 +495,8 @@ export class TryOnRenderer {
   public setMirrored(mirrored: boolean): void {
     if (this.mirrored !== mirrored) {
       this.mirrored = mirrored;
+      this.fittingManager.setMirrored(mirrored);
+      this.fittingManager.reset();
       this.landmarkSmoother.reset();
       resetPlacementStabilityState(this.placementStabilityState);
       resetRigSolverState(this.rigSolverState);
@@ -510,6 +523,7 @@ export class TryOnRenderer {
     this.hideActiveGarmentAndHelpers();
     this.activeTemplateId = templateId;
     this.activateResolvedGarment();
+    this.fittingManager.setGarment(this.activeGarment.spec);
     if (this.activeCustomTextureUrl) {
       this.applyCurrentCustomTexture();
     } else {
@@ -627,6 +641,7 @@ export class TryOnRenderer {
       helper.visible = false;
     }
     this.landmarkSmoother.reset();
+    this.fittingManager.reset();
     resetPlacementStabilityState(this.placementStabilityState);
     resetRigSolverState(this.rigSolverState);
     this.occlusionManager.clear();
@@ -701,6 +716,8 @@ export class TryOnRenderer {
       },
       garment: {
         templateId: this.activeTemplateId,
+        fitPreset: this.fittingManager.getFitPreset(),
+        fittingConfidence: Number(this.fittingManager.getCurrentResult().confidence.overall.toFixed(2)),
         visible: this.garmentAnchorGroup.visible,
         anchored: this.placementScratch.anchored,
         hipFallbackActive: this.placementScratch.hipFallbackActive,
@@ -773,6 +790,7 @@ export class TryOnRenderer {
 
     this.foregroundCompositor.dispose();
     this.occlusionManager.dispose();
+    this.fittingManager.dispose();
     this.landmarkOverlay.dispose();
     this.boxGeometry.dispose();
     this.boxMaterial.dispose();
@@ -802,6 +820,7 @@ export class TryOnRenderer {
     }
 
     const dtSec = Math.min((nowMs - this.lastFrameMs) / 1000, 0.1);
+    this.lastDtSec = dtSec > 0 ? dtSec : 1 / 60;
     this.lastFrameMs = nowMs;
 
     if (this.showCalibrationCube) {
@@ -963,6 +982,7 @@ export class TryOnRenderer {
             helper.visible = false;
           }
           this.landmarkSmoother.reset();
+          this.fittingManager.reset();
           resetPlacementStabilityState(this.placementStabilityState);
           resetRigSolverState(this.rigSolverState);
           this.occlusionManager.clear();
@@ -1208,6 +1228,12 @@ export class TryOnRenderer {
   }
 
   private applyGarmentPlacement(): void {
+    const fittingResult = this.fittingManager.update(
+      this.smoothedLandmarks,
+      this.lastWorldLandmarks,
+      this.lastDtSec,
+    );
+
     computeGarmentPlacement(
       this.smoothedLandmarks,
       this.activeGarment.spec,
@@ -1218,6 +1244,7 @@ export class TryOnRenderer {
         worldLandmarks: this.lastWorldLandmarks,
         timestampMs: this.lastPoseTimestampMs,
         fitScaleMultiplier: this.fitScaleMultiplier,
+        fittingResult,
       },
     );
 
@@ -1264,6 +1291,7 @@ export class TryOnRenderer {
       this.activeGarment.bones,
       this.rigSolverState,
       this.lastWorldLandmarks,
+      fittingResult.deformation,
     );
   }
 

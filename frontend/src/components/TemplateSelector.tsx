@@ -6,6 +6,7 @@ const FIT_OPTIONS: ReadonlyArray<{ id: FitSize; label: string }> = [
   { id: 'slim', label: 'Slim' },
   { id: 'regular', label: 'Regular' },
   { id: 'relaxed', label: 'Relaxed' },
+  { id: 'oversized', label: 'Oversized' },
 ];
 
 interface TemplateSelectorProps {

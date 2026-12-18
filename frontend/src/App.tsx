@@ -55,6 +55,8 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   },
   garment: {
     templateId: 'crewneck',
+    fitPreset: 'regular',
+    fittingConfidence: 0,
     visible: false,
     anchored: false,
     hipFallbackActive: false,

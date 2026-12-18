@@ -104,6 +104,8 @@ export interface OneEuroFilterParams {
 
 export interface GarmentMetrics {
   templateId: GarmentTemplateId;
+  fitPreset: FitSize;
+  fittingConfidence: number;
   visible: boolean;
   anchored: boolean;
   hipFallbackActive: boolean;
@@ -133,7 +135,7 @@ export interface SegmentationMetrics {
 
 export type QualityTier = 'high' | 'balanced' | 'low';
 export type QualityTierMode = 'auto' | QualityTier;
-export type FitSize = 'slim' | 'regular' | 'relaxed';
+export type FitSize = 'slim' | 'regular' | 'relaxed' | 'oversized';
 
 export interface QualityProfile {
   tier: QualityTier;

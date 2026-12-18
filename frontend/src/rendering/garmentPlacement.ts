@@ -1,3 +1,4 @@
+import type { FittingResult } from '../fitting/types';
 import {
   FALLBACK_TORSO_TO_SHOULDER_RATIO,
   GARMENT_SHOULDER_FIT_MULTIPLIER,
@@ -32,6 +33,7 @@ export interface PlacementOptions {
   worldLandmarks?: ReadonlyArray<NormalizedLandmarkPoint>;
   timestampMs?: number;
   fitScaleMultiplier?: number;
+  fittingResult?: FittingResult;
 }
 
 export function createGarmentPlacementResult(): GarmentPlacementResult {
@@ -272,19 +274,32 @@ export function computeGarmentPlacement(
     hipFallbackActive = true;
   }
 
-  const fitMult = clamp(options.fitScaleMultiplier ?? 1, 0.8, 1.3);
-  const scaleX = ((effectiveShoulderWidth * GARMENT_SHOULDER_FIT_MULTIPLIER) / spec.torsoWidth) * fitMult;
-  const scaleY = (torsoHeight * GARMENT_TORSO_HEIGHT_MULTIPLIER) / spec.torsoLength;
-  const scaleZ = scaleX;
+  const fitResult = options.fittingResult;
+  const useFittingResult = Boolean(fitResult && fitResult.profile.initialized);
 
-  const shoulderAnchorWorldOffset = spec.torsoLength * spec.shoulderAnchorYRatio * scaleY;
+  const fitMult = clamp(options.fitScaleMultiplier ?? 1, 0.8, 1.3);
+  const scaleX = useFittingResult
+    ? fitResult!.widthScale
+    : ((effectiveShoulderWidth * GARMENT_SHOULDER_FIT_MULTIPLIER) / spec.torsoWidth) * fitMult;
+  const scaleY = useFittingResult
+    ? fitResult!.heightScale
+    : (torsoHeight * GARMENT_TORSO_HEIGHT_MULTIPLIER) / spec.torsoLength;
+  const scaleZ = useFittingResult ? fitResult!.depthScale : scaleX;
+
+  const effectiveAnchorRatio =
+    spec.shoulderAnchorYRatio + (useFittingResult ? fitResult!.verticalAnchorShiftRatio : 0);
+  const shoulderAnchorWorldOffset = spec.torsoLength * effectiveAnchorRatio * scaleY;
   const anchorOffsetX = -Math.sin(rollZ) * shoulderAnchorWorldOffset;
   const anchorOffsetY = Math.cos(rollZ) * shoulderAnchorWorldOffset;
 
   out.visible = true;
   out.anchored = true;
-  out.hipFallbackActive = hipFallbackActive;
-  out.shoulderWidthScene = effectiveShoulderWidth;
+  out.hipFallbackActive = useFittingResult
+    ? fitResult!.confidence.hipEstimated
+    : hipFallbackActive;
+  out.shoulderWidthScene = useFittingResult
+    ? fitResult!.profile.measurements.shoulderWidth
+    : effectiveShoulderWidth;
   out.position.x = stableShoulderMidX - anchorOffsetX;
   out.position.y = shoulderMidY - anchorOffsetY;
   out.position.z = 0;

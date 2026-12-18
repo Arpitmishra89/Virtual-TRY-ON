@@ -4,6 +4,8 @@ const mockRendererDispose = vi.fn();
 const mockRendererSetSize = vi.fn();
 const mockRendererSetPixelRatio = vi.fn();
 const mockRendererSetClearColor = vi.fn();
+const mockRendererSetRenderTarget = vi.fn();
+const mockRendererClear = vi.fn();
 const mockRendererRender = vi.fn();
 
 vi.mock('three', async () => {
@@ -14,8 +16,11 @@ vi.mock('three', async () => {
       setClearColor: mockRendererSetClearColor,
       setPixelRatio: mockRendererSetPixelRatio,
       setSize: mockRendererSetSize,
+      setRenderTarget: mockRendererSetRenderTarget,
+      clear: mockRendererClear,
       render: mockRendererRender,
       dispose: mockRendererDispose,
+      autoClear: true,
     })),
   };
 });
@@ -84,6 +89,7 @@ describe('TryOnRenderer', () => {
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 42);
     const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
     const boxDisposeSpy = vi.spyOn(THREE.BoxGeometry.prototype, 'dispose');
+    const capsuleDisposeSpy = vi.spyOn(THREE.CapsuleGeometry.prototype, 'dispose');
     const sphereDisposeSpy = vi.spyOn(THREE.SphereGeometry.prototype, 'dispose');
     const matDisposeSpy = vi.spyOn(THREE.MeshStandardMaterial.prototype, 'dispose');
 
@@ -108,12 +114,18 @@ describe('TryOnRenderer', () => {
     expect(mockRendererSetSize).toHaveBeenLastCalledWith(640, 360, false);
     expect(renderer.getTelemetrySnapshot().renderer).toMatchObject({ width: 640, height: 360 });
 
+    const rtDisposeSpy = vi.spyOn(THREE.WebGLRenderTarget.prototype, 'dispose');
+    const shaderDisposeSpy = vi.spyOn(THREE.ShaderMaterial.prototype, 'dispose');
+
     renderer.dispose();
     expect(renderer.isDisposed()).toBe(true);
     expect(cancelRafSpy).toHaveBeenCalledWith(42);
     expect(disconnectMock).toHaveBeenCalledTimes(1);
     expect(boxDisposeSpy).toHaveBeenCalledTimes(1);
-    expect(sphereDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(capsuleDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(sphereDisposeSpy).toHaveBeenCalledTimes(2);
+    expect(rtDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(shaderDisposeSpy).toHaveBeenCalledTimes(1);
     expect(matDisposeSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(mockRendererDispose).toHaveBeenCalledTimes(1);
   });
@@ -167,6 +179,7 @@ describe('TryOnRenderer', () => {
     vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
 
     const landmarks = Array.from({ length: 33 }, (_, i) => {
+      if (i === 0) return { x: 0.5, y: 0.2, z: 0, visibility: 0.95 };
       if (i === 11) return { x: 0.35, y: 0.35, z: 0, visibility: 0.95 };
       if (i === 12) return { x: 0.65, y: 0.35, z: 0, visibility: 0.95 };
       return { x: 0.5, y: 0.4, z: 0, visibility: 0.95 };
@@ -175,6 +188,7 @@ describe('TryOnRenderer', () => {
     const mockPoseService = {
       isReady: () => true,
       getActiveDelegate: () => 'GPU' as const,
+      getModelVariant: () => 'lite' as const,
       resetFrameTracking: vi.fn(),
       detectFrame: vi.fn().mockReturnValue({
         skipped: false,
@@ -207,6 +221,7 @@ describe('TryOnRenderer', () => {
 
     renderer.setTemplate('longsleeve');
     expect(renderer.getTelemetrySnapshot().garment.templateId).toBe('longsleeve');
+    renderer.setShowRigSkeleton(true);
 
     renderer.dispose();
   });

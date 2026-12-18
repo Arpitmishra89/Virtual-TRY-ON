@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  GARMENT_BONE_NAMES,
   buildProceduralGarment,
   buildTorsoGeometry,
   disposeGarmentGroup,
@@ -9,34 +10,49 @@ import {
 } from '../garmentBuilder';
 import { GARMENT_TEMPLATE_LIST, getGarmentTemplate } from '../garmentTemplates';
 
-describe('garmentTemplates & garmentBuilder', () => {
-  it('generates valid finite positions, outward normals, and UVs for all templates', () => {
+describe('garmentTemplates & garmentBuilder (Phase 3 SkinnedMesh)', () => {
+  it('generates a valid 10-bone SkinnedMesh with normalized skinning weights for all templates', () => {
     for (const template of GARMENT_TEMPLATE_LIST) {
       const built = buildProceduralGarment(template.id);
-      expect(built.group.children.length).toBe(4);
+      expect(built.skinnedMesh).toBeInstanceOf(THREE.SkinnedMesh);
+      expect(built.skeleton.bones.map((b) => b.name)).toEqual([...GARMENT_BONE_NAMES]);
 
-      built.group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          const pos = obj.geometry.getAttribute('position');
-          const norm = obj.geometry.getAttribute('normal');
-          const uv = obj.geometry.getAttribute('uv');
+      const pos = built.skinnedMesh.geometry.getAttribute('position');
+      const norm = built.skinnedMesh.geometry.getAttribute('normal');
+      const uv = built.skinnedMesh.geometry.getAttribute('uv');
+      const skinIdx = built.skinnedMesh.geometry.getAttribute('skinIndex');
+      const skinWt = built.skinnedMesh.geometry.getAttribute('skinWeight');
 
-          expect(pos.count).toBeGreaterThan(0);
-          expect(norm.count).toBe(pos.count);
-          expect(uv.count).toBe(pos.count);
+      expect(pos.count).toBeGreaterThan(0);
+      expect(norm.count).toBe(pos.count);
+      expect(uv.count).toBe(pos.count);
+      expect(skinIdx.count).toBe(pos.count);
+      expect(skinWt.count).toBe(pos.count);
 
-          for (let i = 0; i < pos.count; i += 1) {
-            expect(Number.isFinite(pos.getX(i))).toBe(true);
-            expect(Number.isFinite(pos.getY(i))).toBe(true);
-            expect(Number.isFinite(pos.getZ(i))).toBe(true);
-            expect(Number.isFinite(norm.getX(i))).toBe(true);
-            expect(Number.isFinite(norm.getY(i))).toBe(true);
-            expect(Number.isFinite(norm.getZ(i))).toBe(true);
-            expect(uv.getX(i)).toBeGreaterThanOrEqual(0);
-            expect(uv.getX(i)).toBeLessThanOrEqual(1);
-          }
+      for (let i = 0; i < pos.count; i += 1) {
+        expect(Number.isFinite(pos.getX(i))).toBe(true);
+        expect(Number.isFinite(pos.getY(i))).toBe(true);
+        expect(Number.isFinite(pos.getZ(i))).toBe(true);
+        expect(Number.isFinite(norm.getX(i))).toBe(true);
+        expect(Number.isFinite(norm.getY(i))).toBe(true);
+        expect(Number.isFinite(norm.getZ(i))).toBe(true);
+        expect(uv.getX(i)).toBeGreaterThanOrEqual(0);
+        expect(uv.getX(i)).toBeLessThanOrEqual(1);
+
+        const weightSum =
+          skinWt.getX(i) + skinWt.getY(i) + skinWt.getZ(i) + skinWt.getW(i);
+        expect(weightSum).toBeCloseTo(1, 4);
+
+        for (const bIdx of [
+          skinIdx.getX(i),
+          skinIdx.getY(i),
+          skinIdx.getZ(i),
+          skinIdx.getW(i),
+        ]) {
+          expect(bIdx).toBeGreaterThanOrEqual(0);
+          expect(bIdx).toBeLessThan(GARMENT_BONE_NAMES.length);
         }
-      });
+      }
 
       disposeGarmentGroup(built.group);
     }
@@ -79,37 +95,48 @@ describe('garmentTemplates & garmentBuilder', () => {
     expect(chest.rx).toBeGreaterThan(hem.rx);
   });
 
-  it('angles both left and right sleeves downward relative to shoulder sockets', () => {
+  it('rests both left and right forearm bones below their shoulder sockets', () => {
     const built = buildProceduralGarment('longsleeve');
     built.group.updateMatrixWorld(true);
 
-    const tipLocal = new THREE.Vector3(built.spec.sleeveLength, 0, 0);
-    const leftTipWorld = tipLocal.clone().applyMatrix4(built.leftSleeveMesh.matrixWorld);
-    const rightTipWorld = tipLocal.clone().applyMatrix4(built.rightSleeveMesh.matrixWorld);
+    const leftShoulderPos = new THREE.Vector3();
+    const leftForearmPos = new THREE.Vector3();
+    const rightShoulderPos = new THREE.Vector3();
+    const rightForearmPos = new THREE.Vector3();
 
-    expect(leftTipWorld.x).toBeLessThan(built.leftSleeveMesh.position.x);
-    expect(leftTipWorld.y).toBeLessThan(built.leftSleeveMesh.position.y);
-    expect(rightTipWorld.x).toBeGreaterThan(built.rightSleeveMesh.position.x);
-    expect(rightTipWorld.y).toBeLessThan(built.rightSleeveMesh.position.y);
+    built.bones.LeftShoulder.getWorldPosition(leftShoulderPos);
+    built.bones.LeftForearm.getWorldPosition(leftForearmPos);
+    built.bones.RightShoulder.getWorldPosition(rightShoulderPos);
+    built.bones.RightForearm.getWorldPosition(rightForearmPos);
+
+    expect(leftForearmPos.x).toBeLessThan(leftShoulderPos.x);
+    expect(leftForearmPos.y).toBeLessThan(leftShoulderPos.y);
+    expect(rightForearmPos.x).toBeGreaterThan(rightShoulderPos.x);
+    expect(rightForearmPos.y).toBeLessThan(rightShoulderPos.y);
 
     disposeGarmentGroup(built.group);
   });
 
-  it('toggles wireframe and disposes shared geometries, materials, and textures cleanly', () => {
+  it('toggles wireframe and disposes skeleton, geometry, materials, and texture cleanly', () => {
     const built = buildProceduralGarment('oversized');
     setGarmentWireframe(built.group, true);
 
-    const torsoMat = built.torsoMesh.material as THREE.MeshStandardMaterial;
-    expect(torsoMat.wireframe).toBe(true);
+    const mats = built.skinnedMesh.material as THREE.MeshStandardMaterial[];
+    expect(mats[0].wireframe).toBe(true);
+    expect(mats[1].wireframe).toBe(true);
 
-    const geomSpy = vi.spyOn(built.torsoMesh.geometry, 'dispose');
-    const matSpy = vi.spyOn(torsoMat, 'dispose');
-    const texSpy = torsoMat.map ? vi.spyOn(torsoMat.map, 'dispose') : null;
+    const skeletonSpy = vi.spyOn(built.skeleton, 'dispose');
+    const geomSpy = vi.spyOn(built.skinnedMesh.geometry, 'dispose');
+    const mat0Spy = vi.spyOn(mats[0], 'dispose');
+    const mat1Spy = vi.spyOn(mats[1], 'dispose');
+    const texSpy = mats[0].map ? vi.spyOn(mats[0].map, 'dispose') : null;
 
     disposeGarmentGroup(built.group);
 
+    expect(skeletonSpy).toHaveBeenCalledTimes(1);
     expect(geomSpy).toHaveBeenCalledTimes(1);
-    expect(matSpy).toHaveBeenCalledTimes(1);
+    expect(mat0Spy).toHaveBeenCalledTimes(1);
+    expect(mat1Spy).toHaveBeenCalledTimes(1);
     expect(texSpy).toHaveBeenCalledTimes(1);
   });
 });

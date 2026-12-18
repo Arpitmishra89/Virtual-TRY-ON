@@ -1,29 +1,134 @@
 import * as THREE from 'three';
 import type { GarmentTemplateId } from '../types/ar';
-import { createGarmentTexture } from './garmentTexture';
+import { createFabricNormalMap, createGarmentTexture } from './garmentTexture';
 import { getGarmentTemplate, type GarmentTemplateSpec } from './garmentTemplates';
+
+export const GARMENT_BONE_NAMES = [
+  'Root',
+  'Spine',
+  'Chest',
+  'Neck',
+  'LeftShoulder',
+  'LeftUpperArm',
+  'LeftForearm',
+  'RightShoulder',
+  'RightUpperArm',
+  'RightForearm',
+] as const;
+
+export type GarmentBoneName = (typeof GARMENT_BONE_NAMES)[number];
+
+export const GARMENT_BONE_INDEX: Record<GarmentBoneName, number> = {
+  Root: 0,
+  Spine: 1,
+  Chest: 2,
+  Neck: 3,
+  LeftShoulder: 4,
+  LeftUpperArm: 5,
+  LeftForearm: 6,
+  RightShoulder: 7,
+  RightUpperArm: 8,
+  RightForearm: 9,
+};
+
+export interface GarmentBoneMap {
+  Root: THREE.Bone;
+  Spine: THREE.Bone;
+  Chest: THREE.Bone;
+  Neck: THREE.Bone;
+  LeftShoulder: THREE.Bone;
+  LeftUpperArm: THREE.Bone;
+  LeftForearm: THREE.Bone;
+  RightShoulder: THREE.Bone;
+  RightUpperArm: THREE.Bone;
+  RightForearm: THREE.Bone;
+}
 
 export interface ProceduralGarmentResult {
   group: THREE.Group;
   spec: GarmentTemplateSpec;
-  torsoMesh: THREE.Mesh;
-  collarMesh: THREE.Mesh;
-  leftSleeveMesh: THREE.Mesh;
-  rightSleeveMesh: THREE.Mesh;
+  skinnedMesh: THREE.SkinnedMesh;
+  skeleton: THREE.Skeleton;
+  bones: GarmentBoneMap;
+  elbowOffsetCanonical: number;
 }
 
 const TORSO_RADIAL_SEGMENTS = 32;
 const TORSO_HEIGHT_SEGMENTS = 16;
 const SLEEVE_RADIAL_SEGMENTS = 20;
-const SLEEVE_LENGTH_SEGMENTS = 6;
+const SLEEVE_LENGTH_SEGMENTS = 18;
+const ELBOW_OFFSET_CANONICAL = 0.48;
+
+interface GeometryPartData {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  skinIndices: Uint16Array;
+  skinWeights: Float32Array;
+  indices: number[];
+}
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
+}
+
+function writeNormalizedSkin4(
+  skinIndices: Uint16Array,
+  skinWeights: Float32Array,
+  vertexIndex: number,
+  i0: number,
+  w0: number,
+  i1 = 0,
+  w1 = 0,
+  i2 = 0,
+  w2 = 0,
+  i3 = 0,
+  w3 = 0,
+): void {
+  const safe0 = Math.max(0, w0);
+  const safe1 = Math.max(0, w1);
+  const safe2 = Math.max(0, w2);
+  const safe3 = Math.max(0, w3);
+  const sum = safe0 + safe1 + safe2 + safe3;
+  const inv = sum > 1e-6 ? 1 / sum : 1;
+
+  const base = vertexIndex * 4;
+  skinIndices[base] = i0;
+  skinIndices[base + 1] = i1;
+  skinIndices[base + 2] = i2;
+  skinIndices[base + 3] = i3;
+
+  if (sum <= 1e-6) {
+    skinWeights[base] = 1;
+    skinWeights[base + 1] = 0;
+    skinWeights[base + 2] = 0;
+    skinWeights[base + 3] = 0;
+  } else {
+    skinWeights[base] = safe0 * inv;
+    skinWeights[base + 1] = safe1 * inv;
+    skinWeights[base + 2] = safe2 * inv;
+    skinWeights[base + 3] = safe3 * inv;
+  }
+}
+
+function computeNormalsFromIndexedPart(
+  positions: Float32Array,
+  indices: ReadonlyArray<number>,
+): Float32Array {
+  const temp = new THREE.BufferGeometry();
+  temp.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  temp.setIndex(Array.from(indices));
+  temp.computeVertexNormals();
+  const normAttr = temp.getAttribute('normal') as THREE.BufferAttribute;
+  const normals = new Float32Array(normAttr.array);
+  temp.dispose();
+  return normals;
 }
 
 /**
@@ -36,7 +141,6 @@ export function evaluateTorsoProfile(
   const halfH = spec.torsoLength / 2;
   const y = (v - 0.5) * spec.torsoLength;
 
-  // Waist subtle taper around v = 0.35, chest peak at v = 0.78, shoulder slope to collar at v = 1.0
   let rx: number;
   if (v < 0.78) {
     const waistFactor = Math.sin((v / 0.78) * Math.PI) * 0.04;
@@ -53,17 +157,15 @@ export function evaluateTorsoProfile(
   return { rx, rz, y: Math.min(halfH, Math.max(-halfH, y)) };
 }
 
-/**
- * Builds the procedural torso BufferGeometry with consistent outward CCW winding,
- * scooped front crewneck collar opening, outward normals, and front-centered UVs (u=0.5 at +Z).
- */
-export function buildTorsoGeometry(spec: GarmentTemplateSpec): THREE.BufferGeometry {
+function buildTorsoPartData(spec: GarmentTemplateSpec): GeometryPartData {
   const cols = TORSO_RADIAL_SEGMENTS + 1;
   const rows = TORSO_HEIGHT_SEGMENTS + 1;
   const vertexCount = cols * rows;
 
   const positions = new Float32Array(vertexCount * 3);
   const uvs = new Float32Array(vertexCount * 2);
+  const skinIndices = new Uint16Array(vertexCount * 4);
+  const skinWeights = new Float32Array(vertexCount * 4);
   const indices: number[] = [];
 
   for (let row = 0; row < rows; row += 1) {
@@ -73,65 +175,116 @@ export function buildTorsoGeometry(spec: GarmentTemplateSpec): THREE.BufferGeome
 
     for (let col = 0; col < cols; col += 1) {
       const u = col / TORSO_RADIAL_SEGMENTS;
-      // theta = 0 at u = 0.5 (+Z front center), theta = +-PI at u = 0 / 1 (-Z back center)
       const theta = (u - 0.5) * Math.PI * 2;
       const sinT = Math.sin(theta);
       const cosT = Math.cos(theta);
 
       const x = profile.rx * sinT;
       const z = profile.rz * cosT;
-
-      // Scoop front collar downward near +Z (cosT > 0)
       const frontFactor = Math.max(0, cosT);
-      const y = profile.y - spec.collarDip * Math.pow(frontFactor, 1.65) * necklineWeight;
+      const backDrop = Math.max(0, -cosT) * 0.035;
+      const sideDrop = Math.abs(sinT) * 0.045;
+      const y =
+        profile.y -
+        (spec.collarDip * Math.pow(frontFactor, 1.5) + backDrop + sideDrop) * necklineWeight;
 
       const idx = row * cols + col;
       positions[idx * 3] = x;
       positions[idx * 3 + 1] = y;
       positions[idx * 3 + 2] = z;
-
       uvs[idx * 2] = u;
       uvs[idx * 2 + 1] = v;
+
+      // Skinning weights across Root -> Spine -> Chest -> Neck & lateral Shoulders
+      const lateralStrength =
+        smoothstep(spec.torsoWidth * 0.25, spec.torsoWidth * 0.48, Math.abs(x)) *
+        smoothstep(0.55, 0.78, v) *
+        (1 - smoothstep(0.88, 1.0, v)) *
+        0.32;
+      const shoulderBone =
+        x < 0 ? GARMENT_BONE_INDEX.LeftShoulder : GARMENT_BONE_INDEX.RightShoulder;
+
+      if (v < 0.35) {
+        const wSpine = smoothstep(0.0, 0.35, v);
+        writeNormalizedSkin4(
+          skinIndices,
+          skinWeights,
+          idx,
+          GARMENT_BONE_INDEX.Root,
+          1 - wSpine,
+          GARMENT_BONE_INDEX.Spine,
+          wSpine,
+        );
+      } else if (v < 0.78) {
+        const wChest = smoothstep(0.35, 0.75, v);
+        const wSpine = 1 - wChest;
+        writeNormalizedSkin4(
+          skinIndices,
+          skinWeights,
+          idx,
+          GARMENT_BONE_INDEX.Spine,
+          wSpine * (1 - lateralStrength),
+          GARMENT_BONE_INDEX.Chest,
+          wChest * (1 - lateralStrength),
+          shoulderBone,
+          lateralStrength,
+        );
+      } else {
+        const neckZone = 1 - smoothstep(spec.collarRadius * 0.9, spec.collarRadius * 1.65, Math.abs(x));
+        const wNeck = smoothstep(0.84, 1.0, v) * neckZone * 0.75;
+        const wChest = Math.max(0, 1 - wNeck - lateralStrength);
+        writeNormalizedSkin4(
+          skinIndices,
+          skinWeights,
+          idx,
+          GARMENT_BONE_INDEX.Chest,
+          wChest,
+          GARMENT_BONE_INDEX.Neck,
+          wNeck,
+          shoulderBone,
+          lateralStrength,
+        );
+      }
     }
   }
 
-  // Outward CCW winding: (+theta) x (+v) points outward along (+X) x (+Y) = +Z at front
   for (let row = 0; row < TORSO_HEIGHT_SEGMENTS; row += 1) {
     for (let col = 0; col < TORSO_RADIAL_SEGMENTS; col += 1) {
       const a = row * cols + col;
       const b = a + 1;
       const d = (row + 1) * cols + col;
       const c = d + 1;
-
       indices.push(a, b, d);
       indices.push(b, c, d);
     }
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
+  return {
+    positions,
+    normals: computeNormalsFromIndexedPart(positions, indices),
+    uvs,
+    skinIndices,
+    skinWeights,
+    indices,
+  };
 }
 
-/**
- * Builds a collar ribbing band tracing the top neckline curve of the torso.
- */
-export function buildCollarGeometry(spec: GarmentTemplateSpec): THREE.BufferGeometry {
+function buildCollarPartData(spec: GarmentTemplateSpec): GeometryPartData {
   const cols = TORSO_RADIAL_SEGMENTS + 1;
   const rows = 2;
-  const positions = new Float32Array(cols * rows * 3);
-  const uvs = new Float32Array(cols * rows * 2);
+  const vertexCount = cols * rows;
+  const positions = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const skinIndices = new Uint16Array(vertexCount * 4);
+  const skinWeights = new Float32Array(vertexCount * 4);
   const indices: number[] = [];
 
   const topProfile = evaluateTorsoProfile(spec, 1.0);
-  const bandHeight = 0.045;
+  const bandHeight = 0.03;
 
   for (let row = 0; row < rows; row += 1) {
     const vBand = row;
-    const radiusBoost = row === 0 ? 1.06 : 1.0;
+    const radiusBoost = row === 0 ? 1.05 : 0.99;
     const yOffset = row === 0 ? -bandHeight * 0.5 : bandHeight * 0.5;
 
     for (let col = 0; col < cols; col += 1) {
@@ -140,10 +293,15 @@ export function buildCollarGeometry(spec: GarmentTemplateSpec): THREE.BufferGeom
       const sinT = Math.sin(theta);
       const cosT = Math.cos(theta);
       const frontFactor = Math.max(0, cosT);
+      const backDrop = Math.max(0, -cosT) * 0.035;
+      const sideDrop = Math.abs(sinT) * 0.045;
 
       const x = topProfile.rx * radiusBoost * sinT;
       const z = topProfile.rz * radiusBoost * cosT;
-      const y = topProfile.y - spec.collarDip * Math.pow(frontFactor, 1.65) + yOffset;
+      const y =
+        topProfile.y -
+        (spec.collarDip * Math.pow(frontFactor, 1.5) + backDrop + sideDrop) +
+        yOffset;
 
       const idx = row * cols + col;
       positions[idx * 3] = x;
@@ -151,6 +309,17 @@ export function buildCollarGeometry(spec: GarmentTemplateSpec): THREE.BufferGeom
       positions[idx * 3 + 2] = z;
       uvs[idx * 2] = u;
       uvs[idx * 2 + 1] = vBand;
+
+      const wNeck = row === 0 ? 0.65 : 0.9;
+      writeNormalizedSkin4(
+        skinIndices,
+        skinWeights,
+        idx,
+        GARMENT_BONE_INDEX.Neck,
+        wNeck,
+        GARMENT_BONE_INDEX.Chest,
+        1 - wNeck,
+      );
     }
   }
 
@@ -159,46 +328,69 @@ export function buildCollarGeometry(spec: GarmentTemplateSpec): THREE.BufferGeom
     const b = a + 1;
     const d = cols + col;
     const c = d + 1;
-
     indices.push(a, b, d);
     indices.push(b, c, d);
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
+  return {
+    positions,
+    normals: computeNormalsFromIndexedPart(positions, indices),
+    uvs,
+    skinIndices,
+    skinWeights,
+    indices,
+  };
 }
 
 /**
- * Builds a sleeve cylinder along +X (for right side; mirrored or rotated for left side)
- * with outward CCW winding, taper from shoulder socket to cuff, and clean UVs.
+ * Builds a T-pose sleeve part directly in garment bind-pose coordinates along -X (left) or +X (right).
  */
-export function buildSleeveGeometry(spec: GarmentTemplateSpec): THREE.BufferGeometry {
+function buildSleevePartData(
+  spec: GarmentTemplateSpec,
+  side: 'left' | 'right',
+): GeometryPartData {
   const cols = SLEEVE_RADIAL_SEGMENTS + 1;
   const rows = SLEEVE_LENGTH_SEGMENTS + 1;
   const vertexCount = cols * rows;
 
   const positions = new Float32Array(vertexCount * 3);
   const uvs = new Float32Array(vertexCount * 2);
+  const skinIndices = new Uint16Array(vertexCount * 4);
+  const skinWeights = new Float32Array(vertexCount * 4);
   const indices: number[] = [];
+
+  const signX = side === 'left' ? -1 : 1;
+  // Tuck inner sleeve root deep inside the torso chest wall (0.28 * torsoWidth)
+  // so the sleeve cap never detaches from the shoulder when arms move.
+  const innerOverlap = spec.torsoWidth * 0.15;
+  const socketX = signX * (spec.torsoWidth * 0.28);
+  const totalSleeveLen = innerOverlap + spec.sleeveLength;
+  const socketY = spec.torsoLength * spec.shoulderAnchorYRatio - spec.sleeveRadius * 0.38;
+
+  const shoulderIdx =
+    side === 'left' ? GARMENT_BONE_INDEX.LeftShoulder : GARMENT_BONE_INDEX.RightShoulder;
+  const upperArmIdx =
+    side === 'left' ? GARMENT_BONE_INDEX.LeftUpperArm : GARMENT_BONE_INDEX.RightUpperArm;
+  const forearmIdx =
+    side === 'left' ? GARMENT_BONE_INDEX.LeftForearm : GARMENT_BONE_INDEX.RightForearm;
 
   for (let row = 0; row < rows; row += 1) {
     const t = row / SLEEVE_LENGTH_SEGMENTS;
-    const x = t * spec.sleeveLength;
-    const radius = lerp(spec.sleeveRadius, spec.cuffRadius, smoothstep(0, 1, t));
+    const distFromInner = t * totalSleeveLen;
+    const distFromOuterSocket = Math.max(0, distFromInner - innerOverlap);
+    const x = socketX + signX * distFromInner;
+    // Start slightly narrower and flatter in Z inside the torso so the inner skirt
+    // never pokes through the front chest wall before reaching the armhole.
+    const rootRadiusScale = lerp(0.76, 1.0, smoothstep(0, 0.28, t));
+    const rootDepthFlatten = lerp(0.68, 1.0, smoothstep(0, 0.28, t));
+    const radius = lerp(spec.sleeveRadius, spec.cuffRadius, smoothstep(0.15, 1, t)) * rootRadiusScale;
 
     for (let col = 0; col < cols; col += 1) {
       const u = col / SLEEVE_RADIAL_SEGMENTS;
       const theta = u * Math.PI * 2;
-      // Axis along +X: (+theta) in (Y, Z) -> y = r*cos(theta), z = -r*sin(theta)
-      // dP/dtheta = (0, -sin, -cos), dP/dt = (+X, 0, 0)
-      // Wait: check (+theta) x (+t): at theta=0 (y=+r, z=0), dP/dtheta = -Z, dP/dt = +X -> (-Z) x (+X) = -Y (inward)
-      // So use z = +r*sin(theta), y = r*cos(theta): dP/dtheta = +Z, dP/dt = +X -> (+Z) x (+X) = +Y (OUTWARD!)
-      const y = radius * Math.cos(theta);
-      const z = radius * Math.sin(theta);
+      const y = socketY + radius * Math.cos(theta);
+      // Flip Z sign on left side so (+theta) x (+t) remains outward CCW
+      const z = radius * rootDepthFlatten * Math.sin(theta) * signX;
 
       const idx = row * cols + col;
       positions[idx * 3] = x;
@@ -206,6 +398,38 @@ export function buildSleeveGeometry(spec: GarmentTemplateSpec): THREE.BufferGeom
       positions[idx * 3 + 2] = z;
       uvs[idx * 2] = u;
       uvs[idx * 2 + 1] = t;
+
+      // Pin inner root (t <= 0.18) mostly to Chest so armhole never separates,
+      // then smoothly blend through Shoulder -> UpperArm -> Forearm.
+      const wChest = (1 - smoothstep(0.04, 0.42, t)) * 0.92;
+      const shoulderBell = smoothstep(0.05, 0.25, t) * (1 - smoothstep(0.28, 0.56, t));
+      const wShoulder = shoulderBell * 0.55;
+      const forearmBlend =
+        spec.sleeveLength > ELBOW_OFFSET_CANONICAL
+          ? smoothstep(
+              ELBOW_OFFSET_CANONICAL - 0.2,
+              ELBOW_OFFSET_CANONICAL + 0.2,
+              distFromOuterSocket,
+            )
+          : 0;
+
+      const armPool = Math.max(0, 1 - wChest - wShoulder);
+      const wUpperArm = armPool * (1 - forearmBlend);
+      const wForearm = armPool * forearmBlend;
+
+      writeNormalizedSkin4(
+        skinIndices,
+        skinWeights,
+        idx,
+        GARMENT_BONE_INDEX.Chest,
+        wChest,
+        shoulderIdx,
+        wShoulder,
+        upperArmIdx,
+        wUpperArm,
+        forearmIdx,
+        wForearm,
+      );
     }
   }
 
@@ -215,23 +439,179 @@ export function buildSleeveGeometry(spec: GarmentTemplateSpec): THREE.BufferGeom
       const b = a + 1;
       const d = (row + 1) * cols + col;
       const c = d + 1;
-
       indices.push(a, b, d);
       indices.push(b, c, d);
     }
   }
 
+  return {
+    positions,
+    normals: computeNormalsFromIndexedPart(positions, indices),
+    uvs,
+    skinIndices,
+    skinWeights,
+    indices,
+  };
+}
+
+function mergeRiggedParts(
+  fabricParts: ReadonlyArray<GeometryPartData>,
+  trimParts: ReadonlyArray<GeometryPartData>,
+): THREE.BufferGeometry {
+  const allParts = [...fabricParts, ...trimParts];
+  let totalVertices = 0;
+  for (const part of allParts) {
+    totalVertices += part.positions.length / 3;
+  }
+
+  const positions = new Float32Array(totalVertices * 3);
+  const normals = new Float32Array(totalVertices * 3);
+  const uvs = new Float32Array(totalVertices * 2);
+  const skinIndices = new Uint16Array(totalVertices * 4);
+  const skinWeights = new Float32Array(totalVertices * 4);
+  const indices: number[] = [];
+
+  let vertexOffset = 0;
+  let fabricIndexCount = 0;
+  let trimIndexCount = 0;
+
+  for (let p = 0; p < allParts.length; p += 1) {
+    const part = allParts[p];
+    const vertCount = part.positions.length / 3;
+
+    positions.set(part.positions, vertexOffset * 3);
+    normals.set(part.normals, vertexOffset * 3);
+    uvs.set(part.uvs, vertexOffset * 2);
+    skinIndices.set(part.skinIndices, vertexOffset * 4);
+    skinWeights.set(part.skinWeights, vertexOffset * 4);
+
+    for (let i = 0; i < part.indices.length; i += 1) {
+      indices.push(part.indices[i] + vertexOffset);
+    }
+
+    if (p < fabricParts.length) {
+      fabricIndexCount += part.indices.length;
+    } else {
+      trimIndexCount += part.indices.length;
+    }
+
+    vertexOffset += vertCount;
+  }
+
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
   geometry.setIndex(indices);
-  geometry.computeVertexNormals();
+  geometry.addGroup(0, fabricIndexCount, 0);
+  geometry.addGroup(fabricIndexCount, trimIndexCount, 1);
+  return geometry;
+}
+
+export function createGarmentSkeleton(spec: GarmentTemplateSpec): {
+  skeleton: THREE.Skeleton;
+  bones: GarmentBoneMap;
+} {
+  const Root = new THREE.Bone();
+  Root.name = 'Root';
+
+  const Spine = new THREE.Bone();
+  Spine.name = 'Spine';
+  const spineWorldY = -spec.torsoLength * 0.15;
+  Spine.position.set(0, spineWorldY, 0);
+  Root.add(Spine);
+
+  const Chest = new THREE.Bone();
+  Chest.name = 'Chest';
+  const chestWorldY = spec.torsoLength * spec.shoulderAnchorYRatio;
+  Chest.position.set(0, chestWorldY - spineWorldY, 0);
+  Spine.add(Chest);
+
+  const Neck = new THREE.Bone();
+  Neck.name = 'Neck';
+  Neck.position.set(0, spec.torsoLength * 0.5 - chestWorldY, 0);
+  Chest.add(Neck);
+
+  const socketX = spec.torsoWidth * 0.43;
+  const socketLocalY = -spec.sleeveRadius * 0.38;
+
+  const LeftShoulder = new THREE.Bone();
+  LeftShoulder.name = 'LeftShoulder';
+  LeftShoulder.position.set(-socketX, socketLocalY, 0);
+  Chest.add(LeftShoulder);
+
+  const LeftUpperArm = new THREE.Bone();
+  LeftUpperArm.name = 'LeftUpperArm';
+  LeftUpperArm.position.set(0, 0, 0);
+  LeftShoulder.add(LeftUpperArm);
+
+  const LeftForearm = new THREE.Bone();
+  LeftForearm.name = 'LeftForearm';
+  LeftForearm.position.set(-ELBOW_OFFSET_CANONICAL, 0, 0);
+  LeftUpperArm.add(LeftForearm);
+
+  const RightShoulder = new THREE.Bone();
+  RightShoulder.name = 'RightShoulder';
+  RightShoulder.position.set(socketX, socketLocalY, 0);
+  Chest.add(RightShoulder);
+
+  const RightUpperArm = new THREE.Bone();
+  RightUpperArm.name = 'RightUpperArm';
+  RightUpperArm.position.set(0, 0, 0);
+  RightShoulder.add(RightUpperArm);
+
+  const RightForearm = new THREE.Bone();
+  RightForearm.name = 'RightForearm';
+  RightForearm.position.set(ELBOW_OFFSET_CANONICAL, 0, 0);
+  RightUpperArm.add(RightForearm);
+
+  const orderedBones: THREE.Bone[] = [
+    Root,
+    Spine,
+    Chest,
+    Neck,
+    LeftShoulder,
+    LeftUpperArm,
+    LeftForearm,
+    RightShoulder,
+    RightUpperArm,
+    RightForearm,
+  ];
+
+  return {
+    skeleton: new THREE.Skeleton(orderedBones),
+    bones: {
+      Root,
+      Spine,
+      Chest,
+      Neck,
+      LeftShoulder,
+      LeftUpperArm,
+      LeftForearm,
+      RightShoulder,
+      RightUpperArm,
+      RightForearm,
+    },
+  };
+}
+
+/**
+ * Generates a torso Geometry standalone (used for normal-orientation unit verification).
+ */
+export function buildTorsoGeometry(spec: GarmentTemplateSpec): THREE.BufferGeometry {
+  const part = buildTorsoPartData(spec);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(part.normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(part.uvs, 2));
+  geometry.setIndex(part.indices);
   return geometry;
 }
 
 /**
- * Generates a complete procedural T-shirt group (torso, collar trim, left & right sleeves)
- * for Phase 2 static anchoring and scaling.
+ * Generates a rigged 10-bone procedural T-shirt SkinnedMesh for Phase 3 deformation.
  */
 export function buildProceduralGarment(templateId: GarmentTemplateId): ProceduralGarmentResult {
   const spec = getGarmentTemplate(templateId);
@@ -239,8 +619,11 @@ export function buildProceduralGarment(templateId: GarmentTemplateId): Procedura
   group.name = `ProceduralGarment_${spec.id}`;
 
   const fabricTexture = createGarmentTexture(spec);
+  const fabricNormalMap = createFabricNormalMap();
   const fabricMaterial = new THREE.MeshStandardMaterial({
     map: fabricTexture,
+    normalMap: fabricNormalMap,
+    normalScale: new THREE.Vector2(0.42, 0.42),
     roughness: spec.roughness,
     metalness: spec.metalness,
     side: THREE.DoubleSide,
@@ -253,50 +636,49 @@ export function buildProceduralGarment(templateId: GarmentTemplateId): Procedura
     side: THREE.DoubleSide,
   });
 
-  const torsoGeometry = buildTorsoGeometry(spec);
-  const torsoMesh = new THREE.Mesh(torsoGeometry, fabricMaterial);
-  torsoMesh.name = 'Torso';
-  group.add(torsoMesh);
+  const torsoPart = buildTorsoPartData(spec);
+  const leftSleevePart = buildSleevePartData(spec, 'left');
+  const rightSleevePart = buildSleevePartData(spec, 'right');
+  const collarPart = buildCollarPartData(spec);
 
-  const collarGeometry = buildCollarGeometry(spec);
-  const collarMesh = new THREE.Mesh(collarGeometry, trimMaterial);
-  collarMesh.name = 'Collar';
-  group.add(collarMesh);
+  const geometry = mergeRiggedParts([torsoPart, leftSleevePart, rightSleevePart], [collarPart]);
+  const skinnedMesh = new THREE.SkinnedMesh(geometry, [fabricMaterial, trimMaterial]);
+  skinnedMesh.name = `SkinnedGarmentMesh_${spec.id}`;
+  skinnedMesh.frustumCulled = false;
+  skinnedMesh.renderOrder = 1;
 
-  const sleeveGeometry = buildSleeveGeometry(spec);
-  const sleeveSocketY = spec.torsoLength * spec.shoulderAnchorYRatio - spec.sleeveRadius * 0.42;
-  const sleeveSocketX = spec.torsoWidth * 0.43;
+  const { skeleton, bones } = createGarmentSkeleton(spec);
+  skinnedMesh.add(bones.Root);
+  skinnedMesh.updateMatrixWorld(true);
+  skinnedMesh.bind(skeleton);
 
-  // Right sleeve (+X side)
-  const rightSleeveMesh = new THREE.Mesh(sleeveGeometry, fabricMaterial);
-  rightSleeveMesh.name = 'RightSleeve';
-  rightSleeveMesh.position.set(sleeveSocketX, sleeveSocketY, 0);
-  rightSleeveMesh.rotation.z = -spec.sleeveAngleRad;
-  group.add(rightSleeveMesh);
+  // Set default resting sleeve hang angles
+  bones.LeftShoulder.rotation.z = spec.sleeveAngleRad * 0.25;
+  bones.LeftUpperArm.rotation.z = spec.sleeveAngleRad * 0.75;
+  bones.RightShoulder.rotation.z = -spec.sleeveAngleRad * 0.25;
+  bones.RightUpperArm.rotation.z = -spec.sleeveAngleRad * 0.75;
 
-  // Left sleeve (-X side): rotate 180 deg around Y and tilt downward
-  const leftSleeveMesh = new THREE.Mesh(sleeveGeometry, fabricMaterial);
-  leftSleeveMesh.name = 'LeftSleeve';
-  leftSleeveMesh.position.set(-sleeveSocketX, sleeveSocketY, 0);
-  leftSleeveMesh.rotation.order = 'ZYX';
-  leftSleeveMesh.rotation.y = Math.PI;
-  leftSleeveMesh.rotation.z = spec.sleeveAngleRad;
-  group.add(leftSleeveMesh);
+  group.add(skinnedMesh);
 
   return {
     group,
     spec,
-    torsoMesh,
-    collarMesh,
-    leftSleeveMesh,
-    rightSleeveMesh,
+    skinnedMesh,
+    skeleton,
+    bones,
+    elbowOffsetCanonical: ELBOW_OFFSET_CANONICAL,
   };
 }
 
 export function setGarmentWireframe(group: THREE.Group, wireframe: boolean): void {
   group.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
-      obj.material.wireframe = wireframe;
+    if (obj instanceof THREE.Mesh) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          mat.wireframe = wireframe;
+        }
+      }
     }
   });
 }
@@ -307,6 +689,9 @@ export function disposeGarmentGroup(group: THREE.Group): void {
   const disposedTextures = new Set<THREE.Texture>();
 
   group.traverse((obj) => {
+    if (obj instanceof THREE.SkinnedMesh) {
+      obj.skeleton.dispose();
+    }
     if (obj instanceof THREE.Mesh) {
       if (obj.geometry && !disposedGeometries.has(obj.geometry)) {
         disposedGeometries.add(obj.geometry);
@@ -318,13 +703,18 @@ export function disposeGarmentGroup(group: THREE.Group): void {
           continue;
         }
         disposedMaterials.add(mat);
-        if (mat instanceof THREE.MeshStandardMaterial && mat.map && !disposedTextures.has(mat.map)) {
-          disposedTextures.add(mat.map);
-          mat.map.dispose();
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          if (mat.map && !disposedTextures.has(mat.map)) {
+            disposedTextures.add(mat.map);
+            mat.map.dispose();
+          }
+          if (mat.normalMap && !disposedTextures.has(mat.normalMap)) {
+            disposedTextures.add(mat.normalMap);
+            mat.normalMap.dispose();
+          }
         }
         mat.dispose();
       }
     }
   });
 }
-

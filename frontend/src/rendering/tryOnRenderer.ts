@@ -1,10 +1,13 @@
+import type { Landmark } from '@mediapipe/tasks-vision';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   buildProceduralGarment,
   disposeGarmentGroup,
   setGarmentWireframe,
   type ProceduralGarmentResult,
 } from '../geometry/garmentBuilder';
+import { tryLoadGlbGarment } from '../geometry/glbGarmentLoader';
 import {
   computeCameraFrustumAtPlane,
   createMappedLandmarkBuffer,
@@ -17,31 +20,51 @@ import type {
   GarmentMetrics,
   GarmentTemplateId,
   MappedLandmark,
+  OcclusionMetrics,
   OneEuroFilterParams,
   PoseError,
   PoseMetrics,
   PoseStatus,
   RendererMetrics,
+  SegmentationMetrics,
+  SegmenterStatus,
   TrackedKeypointStatus,
 } from '../types/ar';
 import { POSE_LANDMARK_COUNT } from '../vision/config';
 import type { PoseService } from '../vision/poseService';
+import type { SegmenterService } from '../vision/segmenterService';
+import { AmbientLightEstimator } from './ambientLightEstimator';
+import { ForegroundCompositor } from './foregroundCompositor';
 import {
   computeGarmentPlacement,
   createGarmentPlacementResult,
+  createPlacementStabilityState,
+  resetPlacementStabilityState,
   type GarmentPlacementResult,
+  type PlacementStabilityState,
 } from './garmentPlacement';
 import { LandmarkOverlay } from './landmarkOverlay';
+import { OcclusionManager } from './occlusionManager';
+import {
+  createRigSolverState,
+  resetRigSolverState,
+  updateGarmentRigFromLandmarks,
+  type RigSolverState,
+} from './poseRigSolver';
 
 export const RENDERER_MAX_DPR = 1.5;
 const METRICS_THROTTLE_MS = 250;
 const CAMERA_FOV_DEG = 45;
 const CAMERA_Z = 4;
+const BASE_HEMI_INTENSITY = 1.0;
+const BASE_DIR_INTENSITY = 1.45;
 
 export interface TelemetrySnapshot {
   renderer: RendererMetrics;
   pose: PoseMetrics;
   garment: GarmentMetrics;
+  occlusion: OcclusionMetrics;
+  segmentation: SegmentationMetrics;
 }
 
 export interface TryOnRendererOptions {
@@ -53,10 +76,17 @@ export interface TryOnRendererOptions {
   templateId?: GarmentTemplateId;
   showGarment?: boolean;
   garmentWireframe?: boolean;
+  showRigSkeleton?: boolean;
+  enableOcclusion?: boolean;
+  visualizeOccluders?: boolean;
+  enableSegmentation?: boolean;
+  debugMaskPreview?: boolean;
   filterParams?: Partial<OneEuroFilterParams>;
   poseService?: PoseService | null;
+  segmenterService?: SegmenterService | null;
   onTelemetry?: (snapshot: TelemetrySnapshot) => void;
   onPoseError?: (error: PoseError) => void;
+  onSegmenterError?: (error: PoseError) => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
 }
@@ -78,6 +108,7 @@ export class TryOnRenderer {
   private readonly container: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
+  private readonly overlayScene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
 
   private readonly cubeGroup: THREE.Group;
@@ -87,8 +118,14 @@ export class TryOnRenderer {
   private readonly edgesMaterial: THREE.LineBasicMaterial;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly dirLight: THREE.DirectionalLight;
+  private readonly overlayHemiLight: THREE.HemisphereLight;
+  private readonly overlayDirLight: THREE.DirectionalLight;
+  private readonly envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private readonly ambientLightEstimator = new AmbientLightEstimator();
 
   private readonly landmarkOverlay: LandmarkOverlay;
+  private readonly occlusionManager: OcclusionManager;
+  private readonly foregroundCompositor: ForegroundCompositor;
   private readonly mappedLandmarks: MappedLandmark[];
   private readonly smoothedLandmarks: MappedLandmark[];
   private readonly trackedKeypoints: TrackedKeypointStatus[];
@@ -96,19 +133,30 @@ export class TryOnRenderer {
 
   private readonly garmentAnchorGroup: THREE.Group;
   private readonly garmentCache = new Map<GarmentTemplateId, ProceduralGarmentResult>();
+  private readonly glbCheckedTemplates = new Set<GarmentTemplateId>();
+  private readonly rigHelpers = new Map<GarmentTemplateId, THREE.SkeletonHelper>();
   private readonly placementScratch: GarmentPlacementResult;
+  private readonly placementStabilityState: PlacementStabilityState = createPlacementStabilityState();
+  private readonly rigSolverState: RigSolverState = createRigSolverState();
   private activeTemplateId: GarmentTemplateId;
   private activeGarment: ProceduralGarmentResult;
   private showGarment: boolean;
   private garmentWireframe: boolean;
+  private showRigSkeleton: boolean;
+  private enableSegmentation: boolean;
+  private debugMaskPreview: boolean;
 
   private readonly onTelemetry?: (snapshot: TelemetrySnapshot) => void;
   private readonly onPoseError?: (error: PoseError) => void;
+  private readonly onSegmenterError?: (error: PoseError) => void;
   private readonly onContextLost?: () => void;
   private readonly onContextRestored?: () => void;
 
   private poseService: PoseService | null;
+  private segmenterService: SegmenterService | null;
   private videoElement: HTMLVideoElement | null = null;
+  private lastWorldLandmarks: Landmark[] = [];
+  private lastPoseTimestampMs = 0;
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
 
@@ -116,13 +164,18 @@ export class TryOnRenderer {
   private lastMetricsMs = 0;
   private renderFrameCounter = 0;
   private poseFrameCounter = 0;
+  private segFrameCounter = 0;
+  private emptyPoseFrames = 0;
 
   private currentFps = 0;
   private currentPoseFps = 0;
+  private currentSegFps = 0;
   private lastInferenceMs = 0;
+  private lastSegInferenceMs = 0;
   private hasPose = false;
   private visibleLandmarksCount = 0;
   private poseStatus: PoseStatus = 'idle';
+  private segmenterStatus: SegmenterStatus = 'idle';
 
   private width = 1;
   private height = 1;
@@ -142,9 +195,14 @@ export class TryOnRenderer {
     this.activeTemplateId = options.templateId ?? 'crewneck';
     this.showGarment = options.showGarment ?? true;
     this.garmentWireframe = options.garmentWireframe ?? false;
+    this.showRigSkeleton = options.showRigSkeleton ?? false;
+    this.enableSegmentation = options.enableSegmentation ?? true;
+    this.debugMaskPreview = options.debugMaskPreview ?? false;
     this.poseService = options.poseService ?? null;
+    this.segmenterService = options.segmenterService ?? null;
     this.onTelemetry = options.onTelemetry;
     this.onPoseError = options.onPoseError;
+    this.onSegmenterError = options.onSegmenterError;
     this.onContextLost = options.onContextLost;
     this.onContextRestored = options.onContextRestored;
 
@@ -157,17 +215,40 @@ export class TryOnRenderer {
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(this.dpr);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
 
     this.scene = new THREE.Scene();
+    try {
+      const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+      const roomEnv = new RoomEnvironment();
+      this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
+      this.scene.environmentIntensity = 0.55;
+      roomEnv.dispose();
+      pmremGenerator.dispose();
+    } catch {
+      // Headless/mock WebGL environments without full PMREM support continue with direct lights
+      this.envRenderTarget = null;
+    }
+
+    this.overlayScene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEG, 16 / 9, 0.1, 100);
     this.camera.position.set(0, 0, CAMERA_Z);
 
-    this.hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.1);
+    this.hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, BASE_HEMI_INTENSITY);
     this.scene.add(this.hemiLight);
 
-    this.dirLight = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.dirLight = new THREE.DirectionalLight(0xffffff, BASE_DIR_INTENSITY);
     this.dirLight.position.set(2.5, 3.5, 4);
     this.scene.add(this.dirLight);
+
+    this.overlayHemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.1);
+    this.overlayScene.add(this.overlayHemiLight);
+
+    this.overlayDirLight = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.overlayDirLight.position.set(2.5, 3.5, 4);
+    this.overlayScene.add(this.overlayDirLight);
 
     // Phase 0 calibration cube (toggleable for alignment verification)
     this.cubeGroup = new THREE.Group();
@@ -192,12 +273,14 @@ export class TryOnRenderer {
 
     this.cubeGroup.add(cubeMesh);
     this.cubeGroup.add(wireframe);
-    this.scene.add(this.cubeGroup);
+    this.overlayScene.add(this.cubeGroup);
 
     // Phase 1 33-point pose landmark overlay
     this.landmarkOverlay = new LandmarkOverlay(POSE_LANDMARK_COUNT);
     this.landmarkOverlay.setVisible(options.showLandmarks ?? true);
-    this.scene.add(this.landmarkOverlay.group);
+    this.overlayScene.add(this.landmarkOverlay.group);
+
+    this.foregroundCompositor = new ForegroundCompositor();
 
     this.mappedLandmarks = createMappedLandmarkBuffer(POSE_LANDMARK_COUNT);
     this.smoothedLandmarks = createMappedLandmarkBuffer(POSE_LANDMARK_COUNT);
@@ -205,9 +288,16 @@ export class TryOnRenderer {
     this.landmarkSmoother = new PoseLandmarkSmoother(options.filterParams);
     this.placementScratch = createGarmentPlacementResult();
 
+    // Phase 4 depth-proxy occlusion manager (renderOrder = 0, before garment renderOrder = 1)
+    this.occlusionManager = new OcclusionManager();
+    this.occlusionManager.setEnabled(options.enableOcclusion ?? true);
+    this.occlusionManager.setVisualizeWireframes(options.visualizeOccluders ?? false);
+    this.scene.add(this.occlusionManager.group);
+
     // Phase 2 procedural garment anchor group
     this.garmentAnchorGroup = new THREE.Group();
     this.garmentAnchorGroup.name = 'GarmentAnchor';
+    this.garmentAnchorGroup.rotation.order = 'YXZ';
     this.garmentAnchorGroup.visible = false;
     this.scene.add(this.garmentAnchorGroup);
 
@@ -254,6 +344,7 @@ export class TryOnRenderer {
   public setVideoElement(video: HTMLVideoElement | null): void {
     this.videoElement = video;
     this.poseService?.resetFrameTracking();
+    this.segmenterService?.resetFrameTracking();
     if (!video) {
       this.clearPoseOverlay();
     }
@@ -268,10 +359,36 @@ export class TryOnRenderer {
     this.emitTelemetry();
   }
 
+  public setSegmenterService(segmenterService: SegmenterService | null): void {
+    this.segmenterService = segmenterService;
+  }
+
+  public setSegmenterStatus(status: SegmenterStatus): void {
+    this.segmenterStatus = status;
+    this.emitTelemetry();
+  }
+
+  public setEnableSegmentation(enabled: boolean): void {
+    this.enableSegmentation = enabled;
+    if (!enabled) {
+      this.currentSegFps = 0;
+      this.lastSegInferenceMs = 0;
+      this.segFrameCounter = 0;
+      this.foregroundCompositor.clearMask();
+    }
+    this.emitTelemetry();
+  }
+
+  public setDebugMaskPreview(debugMask: boolean): void {
+    this.debugMaskPreview = debugMask;
+  }
+
   public setMirrored(mirrored: boolean): void {
     if (this.mirrored !== mirrored) {
       this.mirrored = mirrored;
       this.landmarkSmoother.reset();
+      resetPlacementStabilityState(this.placementStabilityState);
+      resetRigSolverState(this.rigSolverState);
     }
   }
 
@@ -293,9 +410,18 @@ export class TryOnRenderer {
       return;
     }
     this.activeGarment.group.visible = false;
+    const prevHelper = this.rigHelpers.get(this.activeTemplateId);
+    if (prevHelper) {
+      prevHelper.visible = false;
+    }
+
     this.activeTemplateId = templateId;
     this.activeGarment = this.getOrCreateGarment(templateId);
     this.activeGarment.group.visible = true;
+    const nextHelper = this.rigHelpers.get(templateId);
+    if (nextHelper) {
+      nextHelper.visible = this.showRigSkeleton;
+    }
     setGarmentWireframe(this.activeGarment.group, this.garmentWireframe);
 
     if (this.placementScratch.anchored) {
@@ -306,13 +432,43 @@ export class TryOnRenderer {
 
   public setShowGarment(visible: boolean): void {
     this.showGarment = visible;
-    this.garmentAnchorGroup.visible = visible && this.placementScratch.anchored;
+    const isVisible = visible && this.placementScratch.anchored;
+    this.garmentAnchorGroup.visible = isVisible;
+    const activeHelper = this.rigHelpers.get(this.activeTemplateId);
+    if (activeHelper) {
+      activeHelper.visible = isVisible && this.showRigSkeleton;
+    }
     this.emitTelemetry();
   }
 
   public setGarmentWireframe(wireframe: boolean): void {
     this.garmentWireframe = wireframe;
     setGarmentWireframe(this.activeGarment.group, wireframe);
+  }
+
+  public setShowRigSkeleton(visible: boolean): void {
+    this.showRigSkeleton = visible;
+    const activeHelper = this.rigHelpers.get(this.activeTemplateId);
+    if (activeHelper) {
+      activeHelper.visible = visible && this.garmentAnchorGroup.visible;
+    }
+  }
+
+  public setEnableOcclusion(enabled: boolean): void {
+    this.occlusionManager.setEnabled(enabled);
+    if (enabled && this.placementScratch.anchored) {
+      this.occlusionManager.update(
+        this.smoothedLandmarks,
+        this.lastWorldLandmarks,
+        this.placementScratch,
+        this.activeGarment.spec,
+      );
+    }
+    this.emitTelemetry();
+  }
+
+  public setVisualizeOccluders(visualize: boolean): void {
+    this.occlusionManager.setVisualizeWireframes(visualize);
   }
 
   public setFilterParams(params: Partial<OneEuroFilterParams>): void {
@@ -325,17 +481,31 @@ export class TryOnRenderer {
     this.currentPoseFps = 0;
     this.lastInferenceMs = 0;
     this.poseFrameCounter = 0;
+    this.emptyPoseFrames = 0;
     this.placementScratch.visible = false;
     this.placementScratch.anchored = false;
     this.placementScratch.hipFallbackActive = false;
     this.placementScratch.shoulderWidthScene = 0;
+    this.placementScratch.rotationY = 0;
+    this.lastWorldLandmarks = [];
     this.garmentAnchorGroup.visible = false;
+    for (const helper of this.rigHelpers.values()) {
+      helper.visible = false;
+    }
     this.landmarkSmoother.reset();
+    resetPlacementStabilityState(this.placementStabilityState);
+    resetRigSolverState(this.rigSolverState);
+    this.occlusionManager.clear();
+    this.foregroundCompositor.clearMask();
+    this.currentSegFps = 0;
+    this.lastSegInferenceMs = 0;
+    this.segFrameCounter = 0;
 
     for (let i = 0; i < this.trackedKeypoints.length; i += 1) {
       this.trackedKeypoints[i].visible = false;
       this.trackedKeypoints[i].visibility = 0;
     }
+    this.ambientLightEstimator.reset();
     this.landmarkOverlay.clear();
     this.emitTelemetry();
   }
@@ -360,6 +530,10 @@ export class TryOnRenderer {
 
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(safeWidth, safeHeight, false);
+    this.foregroundCompositor.resize(
+      Math.round(safeWidth * this.dpr),
+      Math.round(safeHeight * this.dpr),
+    );
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.emitTelemetry();
@@ -383,6 +557,7 @@ export class TryOnRenderer {
       },
       pose: {
         status: this.poseStatus,
+        modelVariant: this.poseService?.getModelVariant() ?? 'lite',
         delegate: this.poseService?.getActiveDelegate() ?? null,
         poseFps: this.currentPoseFps,
         inferenceMs: this.lastInferenceMs,
@@ -396,6 +571,16 @@ export class TryOnRenderer {
         anchored: this.placementScratch.anchored,
         hipFallbackActive: this.placementScratch.hipFallbackActive,
         shoulderWidthScene: Number(this.placementScratch.shoulderWidthScene.toFixed(3)),
+        yawDeg: Math.round((this.placementScratch.rotationY * 180) / Math.PI),
+      },
+      occlusion: this.occlusionManager.getMetrics(),
+      segmentation: {
+        enabled: this.enableSegmentation,
+        status: this.segmenterStatus,
+        delegate: this.segmenterService?.getActiveDelegate() ?? null,
+        segFps: this.currentSegFps,
+        inferenceMs: this.lastSegInferenceMs,
+        iosSafeguardActive: this.segmenterService?.isIosSafeguardActive() ?? false,
       },
     };
   }
@@ -420,18 +605,32 @@ export class TryOnRenderer {
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
+    for (const helper of this.rigHelpers.values()) {
+      helper.dispose();
+    }
+    this.rigHelpers.clear();
+
     for (const cached of this.garmentCache.values()) {
       disposeGarmentGroup(cached.group);
     }
     this.garmentCache.clear();
 
+    this.foregroundCompositor.dispose();
+    this.occlusionManager.dispose();
     this.landmarkOverlay.dispose();
     this.boxGeometry.dispose();
     this.boxMaterial.dispose();
     this.edgesGeometry.dispose();
     this.edgesMaterial.dispose();
+    this.ambientLightEstimator.dispose();
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.scene.environment = null;
+    }
     this.hemiLight.dispose();
     this.dirLight.dispose();
+    this.overlayHemiLight.dispose();
+    this.overlayDirLight.dispose();
     this.renderer.dispose();
   }
 
@@ -456,17 +655,100 @@ export class TryOnRenderer {
     }
 
     this.runPoseStep(nowMs);
-    this.renderer.render(this.scene, this.camera);
+    this.runSegmentationStep(nowMs);
+    this.updateAmbientLighting(nowMs);
+    this.renderScenes();
 
     this.renderFrameCounter += 1;
     const elapsed = nowMs - this.lastMetricsMs;
     if (elapsed >= METRICS_THROTTLE_MS) {
       this.currentFps = Math.round((this.renderFrameCounter * 1000) / elapsed);
       this.currentPoseFps = Math.round((this.poseFrameCounter * 1000) / elapsed);
+      this.currentSegFps = Math.round((this.segFrameCounter * 1000) / elapsed);
       this.renderFrameCounter = 0;
       this.poseFrameCounter = 0;
+      this.segFrameCounter = 0;
       this.lastMetricsMs = nowMs;
       this.emitTelemetry();
+    }
+  }
+
+  private updateAmbientLighting(nowMs: number): void {
+    const estimate = this.ambientLightEstimator.sample(this.videoElement, nowMs);
+    this.hemiLight.intensity = BASE_HEMI_INTENSITY * estimate.intensityScale;
+    this.dirLight.intensity = BASE_DIR_INTENSITY * estimate.intensityScale;
+    this.dirLight.color.setRGB(estimate.tintR, estimate.tintG, estimate.tintB);
+    this.hemiLight.color.setRGB(
+      0.97 * estimate.tintR,
+      0.98 * estimate.tintG,
+      1.0 * estimate.tintB,
+    );
+    if (this.envRenderTarget) {
+      this.scene.environmentIntensity = estimate.environmentIntensity;
+    }
+  }
+
+  private renderScenes(): void {
+    const useCompositePass =
+      (this.enableSegmentation && this.foregroundCompositor.getUniformSnapshot().hasMaskData) ||
+      this.debugMaskPreview;
+
+    if (useCompositePass) {
+      this.renderer.setRenderTarget(this.foregroundCompositor.getRenderTarget());
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+      this.foregroundCompositor.renderComposite(this.renderer, {
+        mirrored: this.mirrored,
+        maskEnabled: this.enableSegmentation,
+        debugMask: this.debugMaskPreview,
+      });
+    } else {
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    const activeHelper = this.rigHelpers.get(this.activeTemplateId);
+    const hasDebugOverlay =
+      this.showCalibrationCube ||
+      this.landmarkOverlay.isVisible() ||
+      Boolean(activeHelper?.visible);
+
+    if (hasDebugOverlay) {
+      this.renderer.autoClear = false;
+      this.renderer.render(this.overlayScene, this.camera);
+      this.renderer.autoClear = true;
+    }
+  }
+
+  private runSegmentationStep(nowMs: number): void {
+    if (
+      !this.enableSegmentation ||
+      !this.videoElement ||
+      !this.segmenterService ||
+      !this.segmenterService.isReady()
+    ) {
+      return;
+    }
+
+    try {
+      const seg = this.segmenterService.segmentFrame(this.videoElement, nowMs);
+      if (seg.skipped) {
+        return;
+      }
+      this.segFrameCounter += 1;
+      this.lastSegInferenceMs = Number(seg.inferenceMs.toFixed(1));
+      this.foregroundCompositor.pushMaskFrame(seg.rgbaData, seg.width, seg.height);
+    } catch (err) {
+      const segErr: PoseError =
+        typeof err === 'object' && err !== null && 'code' in err && 'message' in err
+          ? (err as PoseError)
+          : {
+            code: 'INFERENCE_FAILED',
+            message: 'Image segmentation failed on current video frame.',
+            details: err instanceof Error ? err.message : String(err),
+          };
+      this.segmenterStatus = 'error';
+      this.onSegmenterError?.(segErr);
     }
   }
 
@@ -485,21 +767,38 @@ export class TryOnRenderer {
       this.lastInferenceMs = Number(detection.inferenceMs.toFixed(1));
 
       if (detection.landmarks.length === 0) {
+        this.emptyPoseFrames += 1;
         this.hasPose = false;
         this.visibleLandmarksCount = 0;
-        this.placementScratch.visible = false;
-        this.placementScratch.anchored = false;
-        this.garmentAnchorGroup.visible = false;
-        this.landmarkSmoother.reset();
         for (let i = 0; i < this.trackedKeypoints.length; i += 1) {
           this.trackedKeypoints[i].visible = false;
           this.trackedKeypoints[i].visibility = 0;
         }
+        this.ambientLightEstimator.reset();
         this.landmarkOverlay.clear();
+
+        // Hold calibrated shoulder baseline & rig state across brief 1-5 frame dropouts
+        if (this.emptyPoseFrames >= 6) {
+          this.placementScratch.visible = false;
+          this.placementScratch.anchored = false;
+          this.placementScratch.rotationY = 0;
+          this.lastWorldLandmarks = [];
+          this.garmentAnchorGroup.visible = false;
+          for (const helper of this.rigHelpers.values()) {
+            helper.visible = false;
+          }
+          this.landmarkSmoother.reset();
+          resetPlacementStabilityState(this.placementStabilityState);
+          resetRigSolverState(this.rigSolverState);
+          this.occlusionManager.clear();
+        }
         return;
       }
 
+      this.emptyPoseFrames = 0;
       this.hasPose = true;
+      this.lastWorldLandmarks = detection.worldLandmarks;
+      this.lastPoseTimestampMs = nowMs;
       this.visibleLandmarksCount = mapPoseLandmarksToScene(
         detection.landmarks,
         {
@@ -519,10 +818,10 @@ export class TryOnRenderer {
         typeof err === 'object' && err !== null && 'code' in err && 'message' in err
           ? (err as PoseError)
           : {
-              code: 'INFERENCE_FAILED',
-              message: 'Pose detection failed on current video frame.',
-              details: err instanceof Error ? err.message : String(err),
-            };
+            code: 'INFERENCE_FAILED',
+            message: 'Pose detection failed on current video frame.',
+            details: err instanceof Error ? err.message : String(err),
+          };
       this.poseStatus = 'error';
       this.onPoseError?.(poseErr);
     }
@@ -536,8 +835,65 @@ export class TryOnRenderer {
     const built = buildProceduralGarment(templateId);
     built.group.visible = false;
     this.garmentAnchorGroup.add(built.group);
+
+    const helper = new THREE.SkeletonHelper(built.skinnedMesh);
+    helper.visible = this.showRigSkeleton && templateId === this.activeTemplateId;
+    this.overlayScene.add(helper);
+    this.rigHelpers.set(templateId, helper);
+
     this.garmentCache.set(templateId, built);
+    if (!this.glbCheckedTemplates.has(templateId)) {
+      this.glbCheckedTemplates.add(templateId);
+      void this.tryUpgradeTemplateToGlb(templateId);
+    }
     return built;
+  }
+
+  private async tryUpgradeTemplateToGlb(templateId: GarmentTemplateId): Promise<void> {
+    try {
+      const glbGarment = await tryLoadGlbGarment(templateId);
+      if (!glbGarment || this.disposed) {
+        if (glbGarment) {
+          disposeGarmentGroup(glbGarment.group);
+        }
+        return;
+      }
+
+      const previous = this.garmentCache.get(templateId);
+      if (previous) {
+        this.garmentAnchorGroup.remove(previous.group);
+        disposeGarmentGroup(previous.group);
+      }
+
+      const oldHelper = this.rigHelpers.get(templateId);
+      if (oldHelper) {
+        this.overlayScene.remove(oldHelper);
+        oldHelper.dispose();
+      }
+
+      const isActive = this.activeTemplateId === templateId;
+      glbGarment.group.visible = isActive;
+      this.garmentAnchorGroup.add(glbGarment.group);
+      setGarmentWireframe(glbGarment.group, this.garmentWireframe);
+
+      const helperTarget = glbGarment.bones.Root.parent
+        ? glbGarment.bones.Root
+        : glbGarment.skinnedMesh;
+      const helper = new THREE.SkeletonHelper(helperTarget);
+      helper.visible = isActive && this.showRigSkeleton && this.garmentAnchorGroup.visible;
+      this.overlayScene.add(helper);
+      this.rigHelpers.set(templateId, helper);
+
+      this.garmentCache.set(templateId, glbGarment);
+      if (isActive) {
+        this.activeGarment = glbGarment;
+        if (this.placementScratch.anchored) {
+          this.applyGarmentPlacement();
+        }
+      }
+    } catch {
+      // Keep procedural SkinnedMesh fallback silently if optional .glb fails to load
+    }
   }
 
   private applyGarmentPlacement(): void {
@@ -545,24 +901,56 @@ export class TryOnRenderer {
       this.smoothedLandmarks,
       this.activeGarment.spec,
       this.placementScratch,
+      this.placementStabilityState,
+      {
+        mirrored: this.mirrored,
+        worldLandmarks: this.lastWorldLandmarks,
+        timestampMs: this.lastPoseTimestampMs,
+      },
     );
 
     if (!this.placementScratch.visible || !this.showGarment) {
       this.garmentAnchorGroup.visible = false;
+      this.occlusionManager.clear();
+      const helper = this.rigHelpers.get(this.activeTemplateId);
+      if (helper) helper.visible = false;
       return;
     }
 
+    this.occlusionManager.update(
+      this.smoothedLandmarks,
+      this.lastWorldLandmarks,
+      this.placementScratch,
+      this.activeGarment.spec,
+    );
+
     this.garmentAnchorGroup.visible = true;
+    const helper = this.rigHelpers.get(this.activeTemplateId);
+    if (helper) {
+      helper.visible = this.showRigSkeleton;
+    }
     this.garmentAnchorGroup.position.set(
       this.placementScratch.position.x,
       this.placementScratch.position.y,
       this.placementScratch.position.z,
     );
-    this.garmentAnchorGroup.rotation.set(0, 0, this.placementScratch.rotationZ);
+    this.garmentAnchorGroup.rotation.set(
+      0,
+      this.placementScratch.rotationY,
+      this.placementScratch.rotationZ,
+    );
     this.garmentAnchorGroup.scale.set(
       this.placementScratch.scale.x,
       this.placementScratch.scale.y,
       this.placementScratch.scale.z,
+    );
+
+    updateGarmentRigFromLandmarks(
+      this.smoothedLandmarks,
+      this.placementScratch,
+      this.activeGarment.spec,
+      this.activeGarment.bones,
+      this.rigSolverState,
     );
   }
 

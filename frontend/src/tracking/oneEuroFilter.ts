@@ -160,12 +160,15 @@ export class OneEuroFilter3D {
  * and writes smoothed coordinates into a preallocated MappedLandmark[] buffer.
  */
 export class PoseLandmarkSmoother {
+  private static readonly INVALID_RESET_STREAK = 5;
   private readonly filters = new Map<number, OneEuroFilter3D>();
+  private readonly invalidStreaks = new Map<number, number>();
   private readonly pointScratch: Point3D = { x: 0, y: 0, z: 0 };
 
   constructor(params: Partial<OneEuroFilterParams> = {}) {
     for (const item of TRACKED_KEYPOINT_LIST) {
       this.filters.set(item.index, new OneEuroFilter3D(params));
+      this.invalidStreaks.set(item.index, 0);
     }
   }
 
@@ -178,6 +181,9 @@ export class PoseLandmarkSmoother {
   public reset(): void {
     for (const filter of this.filters.values()) {
       filter.reset();
+    }
+    for (const key of this.invalidStreaks.keys()) {
+      this.invalidStreaks.set(key, 0);
     }
   }
 
@@ -206,13 +212,18 @@ export class PoseLandmarkSmoother {
       }
 
       if (!src.isValid) {
-        filter.reset();
+        const nextStreak = (this.invalidStreaks.get(i) ?? 0) + 1;
+        this.invalidStreaks.set(i, nextStreak);
+        if (nextStreak >= PoseLandmarkSmoother.INVALID_RESET_STREAK) {
+          filter.reset();
+        }
         dst.x = src.x;
         dst.y = src.y;
         dst.z = src.z;
         continue;
       }
 
+      this.invalidStreaks.set(i, 0);
       const smoothed = filter.filter(src.x, src.y, src.z, timestampMs, this.pointScratch);
       dst.x = smoothed.x;
       dst.y = smoothed.y;

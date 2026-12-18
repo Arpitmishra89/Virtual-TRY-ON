@@ -7,6 +7,26 @@ export const MEDIAPIPE_WASM_PATH =
 export const POSE_LANDMARKER_LITE_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
+export const POSE_LANDMARKER_FULL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+
+export const IMAGE_SEGMENTER_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
+
+export const SEGMENTER_MASK_SIZE = 256;
+
+/** Run ImageSegmenter every Nth new video frame to preserve Pose + Render FPS. */
+export const SEGMENTER_FRAME_STRIDE = 2;
+
+export const SEGMENTER_CLASS_MAP = {
+  BACKGROUND: 0,
+  HAIR: 1,
+  BODY_SKIN: 2,
+  FACE_SKIN: 3,
+  CLOTHES: 4,
+  OTHERS: 5,
+} as const;
+
 export const POSE_LANDMARKER_OPTIONS = {
   runningMode: 'VIDEO' as const,
   numPoses: 1,

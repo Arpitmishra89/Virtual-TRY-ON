@@ -13,9 +13,12 @@ import type {
   GarmentTemplateId,
   OneEuroFilterParams,
   PoseError,
+  PoseModelVariant,
   PoseStatus,
+  SegmenterStatus,
 } from './types/ar';
 import { PoseService } from './vision/poseService';
+import { SegmenterService } from './vision/segmenterService';
 
 const INITIAL_CAMERA_STATE: CameraState = {
   status: 'idle',
@@ -35,6 +38,7 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   },
   pose: {
     status: 'idle',
+    modelVariant: 'full',
     delegate: null,
     poseFps: 0,
     inferenceMs: 0,
@@ -48,6 +52,23 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     anchored: false,
     hipFallbackActive: false,
     shoulderWidthScene: 0,
+    yawDeg: 0,
+  },
+  occlusion: {
+    enabled: true,
+    leftForearmActive: false,
+    rightForearmActive: false,
+    neckActive: false,
+    headActive: false,
+    calibratedDepthValid: false,
+  },
+  segmentation: {
+    enabled: true,
+    status: 'idle',
+    delegate: null,
+    segFps: 0,
+    inferenceMs: 0,
+    iosSafeguardActive: false,
   },
 };
 
@@ -55,25 +76,66 @@ export function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const webcamRef = useRef<WebcamService | null>(null);
   const poseServiceRef = useRef<PoseService | null>(null);
+  const segmenterServiceRef = useRef<SegmenterService | null>(null);
 
   const [cameraState, setCameraState] = useState<CameraState>(INITIAL_CAMERA_STATE);
   const [poseService, setPoseService] = useState<PoseService | null>(null);
+  const [poseModelVariant, setPoseModelVariant] = useState<PoseModelVariant>('full');
   const [poseStatus, setPoseStatus] = useState<PoseStatus>('idle');
+  const [segmenterService, setSegmenterService] = useState<SegmenterService | null>(null);
+  const [segmenterStatus, setSegmenterStatus] = useState<SegmenterStatus>('idle');
   const [poseError, setPoseError] = useState<PoseError | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
 
   const [templateId, setTemplateId] = useState<GarmentTemplateId>('crewneck');
   const [showGarment, setShowGarment] = useState(true);
   const [garmentWireframe, setGarmentWireframe] = useState(false);
+  const [showRigSkeleton, setShowRigSkeleton] = useState(false);
+  const [enableOcclusion, setEnableOcclusion] = useState(true);
+  const [visualizeOccluders, setVisualizeOccluders] = useState(false);
+  const [enableSegmentation, setEnableSegmentation] = useState(true);
+  const [debugMaskPreview, setDebugMaskPreview] = useState(false);
   const [showLandmarks, setShowLandmarks] = useState(false);
   const [showCalibrationCube, setShowCalibrationCube] = useState(false);
   const [filterParams, setFilterParams] = useState<OneEuroFilterParams>(DEFAULT_ONE_EURO_PARAMS);
   const [contextLost, setContextLost] = useState(false);
 
+  const ensureSegmenterInitialized = useCallback(async () => {
+    let activeSeg = segmenterServiceRef.current;
+    if (!activeSeg || activeSeg.isDisposed()) {
+      activeSeg = new SegmenterService();
+      segmenterServiceRef.current = activeSeg;
+      setSegmenterService(activeSeg);
+    }
+
+    if (activeSeg.isReady()) {
+      setSegmenterStatus('ready');
+      return;
+    }
+
+    setSegmenterStatus('initializing');
+    try {
+      await activeSeg.init();
+      if (!activeSeg.isDisposed()) {
+        setSegmenterStatus('ready');
+      }
+    } catch (err) {
+      if (activeSeg.isDisposed()) {
+        return;
+      }
+      setSegmenterStatus('error');
+      setPoseError({
+        code: 'MODEL_LOAD_FAILED',
+        message: 'ImageSegmenter could not initialize; depth-proxy occlusion remains active.',
+        details: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, []);
+
   const ensurePoseInitialized = useCallback(async () => {
     let activePose = poseServiceRef.current;
     if (!activePose || activePose.isDisposed()) {
-      activePose = new PoseService();
+      activePose = new PoseService({ modelVariant: poseModelVariant });
       poseServiceRef.current = activePose;
       setPoseService(activePose);
     }
@@ -105,7 +167,41 @@ export function App() {
       setPoseStatus('error');
       setPoseError(structuredError);
     }
-  }, []);
+  }, [poseModelVariant]);
+
+  const handleTogglePoseModel = useCallback(async () => {
+    const nextVariant: PoseModelVariant = poseModelVariant === 'full' ? 'lite' : 'full';
+    setPoseModelVariant(nextVariant);
+
+    const activePose = poseServiceRef.current;
+    if (!activePose || activePose.isDisposed()) {
+      return;
+    }
+
+    if (poseStatus === 'idle') {
+      void activePose.setModelVariant(nextVariant).catch(() => {});
+      return;
+    }
+
+    setPoseStatus('initializing');
+    setPoseError(null);
+    try {
+      await activePose.setModelVariant(nextVariant);
+      if (!activePose.isDisposed()) {
+        setPoseStatus('ready');
+      }
+    } catch (err) {
+      if (activePose.isDisposed()) {
+        return;
+      }
+      setPoseStatus('error');
+      setPoseError({
+        code: 'MODEL_LOAD_FAILED',
+        message: `Failed to switch PoseLandmarker to ${nextVariant.toUpperCase()} model.`,
+        details: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [poseModelVariant, poseStatus]);
 
   const handleStopCamera = useCallback(() => {
     webcamRef.current?.stop();
@@ -180,6 +276,11 @@ export function App() {
     setPoseError(err);
   }, []);
 
+  const handleSegmenterError = useCallback((err: PoseError) => {
+    setSegmenterStatus('error');
+    setPoseError(err);
+  }, []);
+
   const handleDismissError = useCallback(() => {
     setCameraState((prev) => ({
       ...prev,
@@ -189,12 +290,33 @@ export function App() {
     setPoseError(null);
   }, []);
 
+  // Lazy-load ImageSegmenter only after camera & PoseLandmarker are live
+  useEffect(() => {
+    if (
+      enableSegmentation &&
+      cameraState.status === 'active' &&
+      poseStatus === 'ready' &&
+      segmenterStatus === 'idle'
+    ) {
+      void ensureSegmenterInitialized();
+    }
+  }, [
+    enableSegmentation,
+    cameraState.status,
+    poseStatus,
+    segmenterStatus,
+    ensureSegmenterInitialized,
+  ]);
+
   useEffect(() => {
     const webcam = new WebcamService();
-    const pose = new PoseService();
+    const pose = new PoseService({ modelVariant: 'full' });
+    const segmenter = new SegmenterService();
     webcamRef.current = webcam;
     poseServiceRef.current = pose;
+    segmenterServiceRef.current = segmenter;
     setPoseService(pose);
+    setSegmenterService(segmenter);
 
     return () => {
       webcam.stop();
@@ -202,6 +324,9 @@ export function App() {
       pose.dispose();
       poseServiceRef.current = null;
       setPoseService(null);
+      segmenter.dispose();
+      segmenterServiceRef.current = null;
+      setSegmenterService(null);
     };
   }, []);
 
@@ -209,7 +334,7 @@ export function App() {
     <main className="app-shell">
       <header className="app-header">
         <div className="brand-group">
-          <span className="brand-badge">Phase 2 · Garment Overlay</span>
+          <span className="brand-badge">Phase 4 · Full Occlusion</span>
           <h1 className="app-title">Live AR Virtual Try-On</h1>
         </div>
 
@@ -219,6 +344,9 @@ export function App() {
           </span>
           <span className="telemetry-item">
             Pose: <strong>{telemetry.pose.poseFps} FPS</strong>
+          </span>
+          <span className="telemetry-item">
+            Seg: <strong>{telemetry.segmentation.segFps} FPS</strong>
           </span>
           <span className="telemetry-item">
             Viewport: <strong>{telemetry.renderer.width}×{telemetry.renderer.height}</strong>
@@ -240,6 +368,8 @@ export function App() {
         videoRef={videoRef}
         poseService={poseService}
         poseStatus={poseStatus}
+        segmenterService={segmenterService}
+        segmenterStatus={segmenterStatus}
         cameraStatus={cameraState.status}
         mirrored={cameraState.mirrored}
         showLandmarks={showLandmarks}
@@ -247,10 +377,17 @@ export function App() {
         templateId={templateId}
         showGarment={showGarment}
         garmentWireframe={garmentWireframe}
+        showRigSkeleton={showRigSkeleton}
+        enableOcclusion={enableOcclusion}
+        visualizeOccluders={visualizeOccluders}
+        enableSegmentation={enableSegmentation}
+        debugMaskPreview={debugMaskPreview}
+        poseLocked={telemetry.garment.anchored}
         filterParams={filterParams}
         resolution={cameraState.resolution}
         onTelemetry={setTelemetry}
         onPoseError={handlePoseError}
+        onSegmenterError={handleSegmenterError}
         onContextLostChange={setContextLost}
       />
 
@@ -263,13 +400,25 @@ export function App() {
 
       <DebugHud
         telemetry={telemetry}
+        poseModelVariant={poseModelVariant}
         showLandmarks={showLandmarks}
         showCalibrationCube={showCalibrationCube}
         garmentWireframe={garmentWireframe}
+        showRigSkeleton={showRigSkeleton}
+        enableOcclusion={enableOcclusion}
+        visualizeOccluders={visualizeOccluders}
+        enableSegmentation={enableSegmentation}
+        debugMaskPreview={debugMaskPreview}
         filterParams={filterParams}
+        onTogglePoseModel={() => void handleTogglePoseModel()}
         onToggleLandmarks={() => setShowLandmarks((prev) => !prev)}
         onToggleCalibrationCube={() => setShowCalibrationCube((prev) => !prev)}
         onToggleGarmentWireframe={() => setGarmentWireframe((prev) => !prev)}
+        onToggleRigSkeleton={() => setShowRigSkeleton((prev) => !prev)}
+        onToggleOcclusion={() => setEnableOcclusion((prev) => !prev)}
+        onToggleVisualizeOccluders={() => setVisualizeOccluders((prev) => !prev)}
+        onToggleSegmentation={() => setEnableSegmentation((prev) => !prev)}
+        onToggleDebugMaskPreview={() => setDebugMaskPreview((prev) => !prev)}
         onFilterParamsChange={setFilterParams}
       />
 

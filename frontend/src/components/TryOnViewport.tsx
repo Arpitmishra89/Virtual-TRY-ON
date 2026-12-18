@@ -8,13 +8,17 @@ import type {
   OneEuroFilterParams,
   PoseError,
   PoseStatus,
+  SegmenterStatus,
 } from '../types/ar';
 import type { PoseService } from '../vision/poseService';
+import type { SegmenterService } from '../vision/segmenterService';
 
 interface TryOnViewportProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   poseService: PoseService | null;
   poseStatus: PoseStatus;
+  segmenterService: SegmenterService | null;
+  segmenterStatus: SegmenterStatus;
   cameraStatus: CameraStatus;
   mirrored: boolean;
   showLandmarks: boolean;
@@ -22,10 +26,17 @@ interface TryOnViewportProps {
   templateId: GarmentTemplateId;
   showGarment: boolean;
   garmentWireframe: boolean;
+  showRigSkeleton: boolean;
+  enableOcclusion: boolean;
+  visualizeOccluders: boolean;
+  enableSegmentation: boolean;
+  debugMaskPreview: boolean;
+  poseLocked: boolean;
   filterParams: OneEuroFilterParams;
   resolution: CameraResolution | null;
   onTelemetry: (snapshot: TelemetrySnapshot) => void;
   onPoseError: (error: PoseError) => void;
+  onSegmenterError: (error: PoseError) => void;
   onContextLostChange: (lost: boolean) => void;
 }
 
@@ -37,6 +48,8 @@ export function TryOnViewport({
   videoRef,
   poseService,
   poseStatus,
+  segmenterService,
+  segmenterStatus,
   cameraStatus,
   mirrored,
   showLandmarks,
@@ -44,10 +57,17 @@ export function TryOnViewport({
   templateId,
   showGarment,
   garmentWireframe,
+  showRigSkeleton,
+  enableOcclusion,
+  visualizeOccluders,
+  enableSegmentation,
+  debugMaskPreview,
+  poseLocked,
   filterParams,
   resolution,
   onTelemetry,
   onPoseError,
+  onSegmenterError,
   onContextLostChange,
 }: TryOnViewportProps) {
   const outerRef = useRef<HTMLDivElement | null>(null);
@@ -115,10 +135,17 @@ export function TryOnViewport({
       templateId,
       showGarment,
       garmentWireframe,
+      showRigSkeleton,
+      enableOcclusion,
+      visualizeOccluders,
+      enableSegmentation,
+      debugMaskPreview,
       filterParams,
       poseService,
+      segmenterService,
       onTelemetry,
       onPoseError,
+      onSegmenterError,
       onContextLost: () => onContextLostChange(true),
       onContextRestored: () => onContextLostChange(false),
     });
@@ -130,7 +157,7 @@ export function TryOnViewport({
       rendererRef.current = null;
       engine.dispose();
     };
-  }, [onTelemetry, onPoseError, onContextLostChange]);
+  }, [onTelemetry, onPoseError, onSegmenterError, onContextLostChange]);
 
   useEffect(() => {
     rendererRef.current?.setPoseService(poseService);
@@ -139,6 +166,14 @@ export function TryOnViewport({
   useEffect(() => {
     rendererRef.current?.setPoseStatus(poseStatus);
   }, [poseStatus]);
+
+  useEffect(() => {
+    rendererRef.current?.setSegmenterService(segmenterService);
+  }, [segmenterService]);
+
+  useEffect(() => {
+    rendererRef.current?.setSegmenterStatus(segmenterStatus);
+  }, [segmenterStatus]);
 
   useEffect(() => {
     rendererRef.current?.setMirrored(mirrored);
@@ -163,6 +198,26 @@ export function TryOnViewport({
   useEffect(() => {
     rendererRef.current?.setGarmentWireframe(garmentWireframe);
   }, [garmentWireframe]);
+
+  useEffect(() => {
+    rendererRef.current?.setShowRigSkeleton(showRigSkeleton);
+  }, [showRigSkeleton]);
+
+  useEffect(() => {
+    rendererRef.current?.setEnableOcclusion(enableOcclusion);
+  }, [enableOcclusion]);
+
+  useEffect(() => {
+    rendererRef.current?.setVisualizeOccluders(visualizeOccluders);
+  }, [visualizeOccluders]);
+
+  useEffect(() => {
+    rendererRef.current?.setEnableSegmentation(enableSegmentation);
+  }, [enableSegmentation]);
+
+  useEffect(() => {
+    rendererRef.current?.setDebugMaskPreview(debugMaskPreview);
+  }, [debugMaskPreview]);
 
   useEffect(() => {
     rendererRef.current?.setFilterParams(filterParams);
@@ -197,9 +252,13 @@ export function TryOnViewport({
           <div className="idle-placeholder">
             <Video size={28} color="#38bdf8" aria-hidden="true" />
             <p>
-              Phase 2 Garment Overlay: Click <strong>Start Camera</strong> to try on
-              procedural T-shirts anchored to your shoulders and torso in real time.
+              Click <strong>Start Camera</strong> to preview 3D garments anchored to your upper
+              body with real-time pose tracking and foreground occlusion.
             </p>
+          </div>
+        ) : !poseLocked ? (
+          <div className="framing-hint-pill" role="status" aria-live="polite">
+            Step back slightly so your head, shoulders, and chest are evenly lit and visible.
           </div>
         ) : null}
       </div>

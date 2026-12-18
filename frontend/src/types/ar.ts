@@ -33,6 +33,8 @@ export interface CameraState {
 
 export type PoseDelegate = 'GPU' | 'CPU';
 
+export type PoseModelVariant = 'lite' | 'full';
+
 export type PoseStatus = 'idle' | 'initializing' | 'ready' | 'error';
 
 export type PoseErrorCode =
@@ -75,6 +77,7 @@ export interface TrackedKeypointStatus {
 
 export interface PoseMetrics {
   status: PoseStatus;
+  modelVariant: PoseModelVariant;
   delegate: PoseDelegate | null;
   poseFps: number;
   inferenceMs: number;
@@ -105,4 +108,25 @@ export interface GarmentMetrics {
   anchored: boolean;
   hipFallbackActive: boolean;
   shoulderWidthScene: number;
+  yawDeg: number;
+}
+
+export interface OcclusionMetrics {
+  enabled: boolean;
+  leftForearmActive: boolean;
+  rightForearmActive: boolean;
+  neckActive: boolean;
+  headActive: boolean;
+  calibratedDepthValid: boolean;
+}
+
+export type SegmenterStatus = 'idle' | 'initializing' | 'ready' | 'disabled' | 'error';
+
+export interface SegmentationMetrics {
+  enabled: boolean;
+  status: SegmenterStatus;
+  delegate: PoseDelegate | null;
+  segFps: number;
+  inferenceMs: number;
+  iosSafeguardActive: boolean;
 }

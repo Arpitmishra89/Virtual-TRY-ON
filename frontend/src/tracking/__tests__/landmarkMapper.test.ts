@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeCalibratedDepthContext,
   computeCameraFrustumAtPlane,
   createMappedLandmarkBuffer,
   createTrackedKeypointsBuffer,
   isLandmarkValid,
   mapNormalizedLandmarkToScene,
   mapPoseLandmarksToScene,
+  mapWorldDepthToSceneZ,
   mirrorNormalizedX,
   normalizedToNdc,
   updateTrackedKeypointsStatus,
@@ -90,6 +92,34 @@ describe('landmarkMapper', () => {
     const leftHip = status.find((item) => item.index === 23);
     expect(leftShoulder?.visible).toBe(true);
     expect(leftHip?.visible).toBe(false);
+  });
+
+  it('calibrates MediaPipe metric worldLandmarks depth into Three.js scene Z', () => {
+    const worldLandmarks = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0 }));
+    // 0.40 m shoulder span in world space -> 1.20 scene units => 3.0 sceneUnitsPerMeter
+    worldLandmarks[11] = { x: 0.2, y: -0.2, z: 0.02 };
+    worldLandmarks[12] = { x: -0.2, y: -0.2, z: -0.02 };
+    // Wrist 0.25 m closer to camera (-Z in MediaPipe)
+    worldLandmarks[16] = { x: -0.1, y: -0.1, z: -0.25 };
+    // Elbow 0.15 m behind chest (+Z in MediaPipe)
+    worldLandmarks[14] = { x: -0.25, y: 0.0, z: 0.15 };
+
+    const expectedScale = 1.2 / Math.hypot(0.4, 0, 0.04);
+    const depthCtx = computeCalibratedDepthContext(worldLandmarks, 1.2);
+    expect(depthCtx.valid).toBe(true);
+    expect(depthCtx.shoulderMidWorldZ).toBeCloseTo(0, 6);
+    expect(depthCtx.sceneUnitsPerMeter).toBeCloseTo(expectedScale, 5);
+
+    // Closer to camera in MediaPipe (-Z) -> positive +Z in Three.js
+    expect(mapWorldDepthToSceneZ(worldLandmarks[16], depthCtx, 0)).toBeCloseTo(
+      0.25 * expectedScale,
+      5,
+    );
+    // Behind chest in MediaPipe (+Z) -> negative -Z in Three.js
+    expect(mapWorldDepthToSceneZ(worldLandmarks[14], depthCtx, 0)).toBeCloseTo(
+      -0.15 * expectedScale,
+      5,
+    );
   });
 });
 

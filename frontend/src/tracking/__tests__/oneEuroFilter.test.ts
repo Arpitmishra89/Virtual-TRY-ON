@@ -91,13 +91,18 @@ describe('OneEuroFilter3D & PoseLandmarkSmoother', () => {
     smoother.smooth(raw, 100, smoothed);
     expect(smoothed[11].x).toBeCloseTo(0.4, 6);
 
-    // Invalid landmark resets filter so next valid appearance snaps cleanly
+    // Single-frame visibility drop does not wipe filter state
     raw[11].isValid = false;
     smoother.smooth(raw, 133, smoothed);
 
+    // 5 consecutive invalid frames reset the filter cleanly
+    for (let k = 0; k < 4; k += 1) {
+      smoother.smooth(raw, 166 + k * 33, smoothed);
+    }
+
     raw[11].isValid = true;
     raw[11].x = -0.8;
-    smoother.smooth(raw, 166, smoothed);
+    smoother.smooth(raw, 330, smoothed);
     expect(smoothed[11].x).toBeCloseTo(-0.8, 6);
   });
 });

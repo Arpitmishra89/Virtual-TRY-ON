@@ -7,6 +7,7 @@ import {
   LANDMARK_MIN_VISIBILITY,
   POSE_LANDMARK_COUNT,
   TRACKED_KEYPOINT_LIST,
+  TRACKED_LANDMARK_INDICES,
 } from '../vision/config';
 
 /**
@@ -217,5 +218,93 @@ export function updateTrackedKeypointsStatus(
     target.visible = Boolean(point?.isValid);
     target.visibility = point?.visibility ?? 0;
   }
+}
+
+export interface CalibratedDepthContext {
+  valid: boolean;
+  shoulderMidWorldZ: number;
+  sceneUnitsPerMeter: number;
+}
+
+const MIN_WORLD_SHOULDER_SPAN_M = 0.18;
+const MAX_WORLD_SHOULDER_SPAN_M = 0.65;
+const MAX_CALIBRATED_DEPTH_OFFSET_SCENE = 2.0;
+
+/**
+ * Calibrates MediaPipe metric worldLandmarks Z into Three.js scene Z units
+ * anchored at the chest plane (z = planeZ, default 0).
+ *
+ * MediaPipe worldLandmarks use -Z toward the camera, whereas Three.js uses +Z
+ * toward the camera, so relative Z offsets are negated and scaled by
+ * (shoulderWidthScene / worldShoulderSpanMeters).
+ */
+export function computeCalibratedDepthContext(
+  worldLandmarks: ReadonlyArray<NormalizedLandmarkPoint> | undefined,
+  shoulderWidthScene: number,
+  out?: CalibratedDepthContext,
+): CalibratedDepthContext {
+  const target = out ?? {
+    valid: false,
+    shoulderMidWorldZ: 0,
+    sceneUnitsPerMeter: 1,
+  };
+
+  if (
+    !worldLandmarks ||
+    worldLandmarks.length <= TRACKED_LANDMARK_INDICES.RIGHT_SHOULDER ||
+    shoulderWidthScene <= 0 ||
+    !Number.isFinite(shoulderWidthScene)
+  ) {
+    target.valid = false;
+    target.shoulderMidWorldZ = 0;
+    target.sceneUnitsPerMeter = 1;
+    return target;
+  }
+
+  const wLeft = worldLandmarks[TRACKED_LANDMARK_INDICES.LEFT_SHOULDER];
+  const wRight = worldLandmarks[TRACKED_LANDMARK_INDICES.RIGHT_SHOULDER];
+  if (
+    !wLeft ||
+    !wRight ||
+    !Number.isFinite(wLeft.x) ||
+    !Number.isFinite(wLeft.y) ||
+    !Number.isFinite(wLeft.z) ||
+    !Number.isFinite(wRight.x) ||
+    !Number.isFinite(wRight.y) ||
+    !Number.isFinite(wRight.z)
+  ) {
+    target.valid = false;
+    target.shoulderMidWorldZ = 0;
+    target.sceneUnitsPerMeter = 1;
+    return target;
+  }
+
+  const worldSpan = Math.hypot(wLeft.x - wRight.x, wLeft.y - wRight.y, wLeft.z - wRight.z);
+  const clampedSpan = Math.min(MAX_WORLD_SHOULDER_SPAN_M, Math.max(MIN_WORLD_SHOULDER_SPAN_M, worldSpan));
+
+  target.valid = true;
+  target.shoulderMidWorldZ = (wLeft.z + wRight.z) * 0.5;
+  target.sceneUnitsPerMeter = shoulderWidthScene / clampedSpan;
+  return target;
+}
+
+/**
+ * Converts a MediaPipe metric worldLandmark's Z coordinate into Three.js scene Z
+ * relative to the chest plane (`planeZ = 0`). Positive return values are closer to camera.
+ */
+export function mapWorldDepthToSceneZ(
+  worldLandmark: NormalizedLandmarkPoint | undefined,
+  context: CalibratedDepthContext,
+  planeZ = 0,
+): number {
+  if (!context.valid || !worldLandmark || !Number.isFinite(worldLandmark.z)) {
+    return planeZ;
+  }
+  const offset = -(worldLandmark.z - context.shoulderMidWorldZ) * context.sceneUnitsPerMeter;
+  const clampedOffset = Math.min(
+    MAX_CALIBRATED_DEPTH_OFFSET_SCENE,
+    Math.max(-MAX_CALIBRATED_DEPTH_OFFSET_SCENE, offset),
+  );
+  return planeZ + clampedOffset;
 }
 

@@ -1,39 +1,63 @@
 import { Activity, Box, ChevronDown, ChevronUp, Grid3X3 } from 'lucide-react';
 import { useState } from 'react';
 import type { TelemetrySnapshot } from '../rendering/tryOnRenderer';
-import type { OneEuroFilterParams } from '../types/ar';
+import type { OneEuroFilterParams, PoseModelVariant } from '../types/ar';
 
 interface DebugHudProps {
   telemetry: TelemetrySnapshot;
+  poseModelVariant: PoseModelVariant;
   showLandmarks: boolean;
   showCalibrationCube: boolean;
   garmentWireframe: boolean;
+  showRigSkeleton: boolean;
+  enableOcclusion: boolean;
+  visualizeOccluders: boolean;
+  enableSegmentation: boolean;
+  debugMaskPreview: boolean;
   filterParams: OneEuroFilterParams;
+  onTogglePoseModel: () => void;
   onToggleLandmarks: () => void;
   onToggleCalibrationCube: () => void;
   onToggleGarmentWireframe: () => void;
+  onToggleRigSkeleton: () => void;
+  onToggleOcclusion: () => void;
+  onToggleVisualizeOccluders: () => void;
+  onToggleSegmentation: () => void;
+  onToggleDebugMaskPreview: () => void;
   onFilterParamsChange: (params: OneEuroFilterParams) => void;
 }
 
 export function DebugHud({
   telemetry,
+  poseModelVariant,
   showLandmarks,
   showCalibrationCube,
   garmentWireframe,
+  showRigSkeleton,
+  enableOcclusion,
+  visualizeOccluders,
+  enableSegmentation,
+  debugMaskPreview,
   filterParams,
+  onTogglePoseModel,
   onToggleLandmarks,
   onToggleCalibrationCube,
   onToggleGarmentWireframe,
+  onToggleRigSkeleton,
+  onToggleOcclusion,
+  onToggleVisualizeOccluders,
+  onToggleSegmentation,
+  onToggleDebugMaskPreview,
   onFilterParamsChange,
 }: DebugHudProps) {
   const [collapsed, setCollapsed] = useState(false);
-  const { pose, garment } = telemetry;
+  const { pose, garment, occlusion, segmentation } = telemetry;
 
   const poseStatusLabel =
     pose.status === 'ready'
-      ? `Ready (${pose.delegate ?? 'N/A'})`
+      ? `Ready (${poseModelVariant.toUpperCase()} · ${pose.delegate ?? 'N/A'})`
       : pose.status === 'initializing'
-        ? 'Loading Lite model...'
+        ? `Loading ${poseModelVariant.toUpperCase()} model...`
         : pose.status === 'error'
           ? 'Error'
           : 'Idle';
@@ -56,6 +80,15 @@ export function DebugHud({
         <div className="controls-group">
           <button
             type="button"
+            className="btn btn-sm btn-active"
+            onClick={onTogglePoseModel}
+            title="Switch between MediaPipe PoseLandmarker Full (higher accuracy) and Lite (faster)"
+          >
+            Pose Model: {poseModelVariant === 'full' ? 'Full' : 'Lite'}
+          </button>
+
+          <button
+            type="button"
             className={`btn btn-sm ${showLandmarks ? 'btn-active' : 'btn-secondary'}`}
             onClick={onToggleLandmarks}
             aria-pressed={showLandmarks}
@@ -71,6 +104,51 @@ export function DebugHud({
           >
             <Grid3X3 size={14} aria-hidden="true" />
             Mesh Wireframe: {garmentWireframe ? 'On' : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-sm ${showRigSkeleton ? 'btn-active' : 'btn-secondary'}`}
+            onClick={onToggleRigSkeleton}
+            aria-pressed={showRigSkeleton}
+          >
+            10-Bone Rig: {showRigSkeleton ? 'On' : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-sm ${enableOcclusion ? 'btn-active' : 'btn-secondary'}`}
+            onClick={onToggleOcclusion}
+            aria-pressed={enableOcclusion}
+          >
+            Depth Occlusion: {enableOcclusion ? 'On' : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-sm ${visualizeOccluders ? 'btn-active' : 'btn-secondary'}`}
+            onClick={onToggleVisualizeOccluders}
+            aria-pressed={visualizeOccluders}
+          >
+            Proxy Capsules: {visualizeOccluders ? 'Visible' : 'Hidden'}
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-sm ${enableSegmentation ? 'btn-active' : 'btn-secondary'}`}
+            onClick={onToggleSegmentation}
+            aria-pressed={enableSegmentation}
+          >
+            Skin/Hair Seg: {enableSegmentation ? 'On' : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-sm ${debugMaskPreview ? 'btn-active' : 'btn-secondary'}`}
+            onClick={onToggleDebugMaskPreview}
+            aria-pressed={debugMaskPreview}
+          >
+            Mask Preview: {debugMaskPreview ? 'On' : 'Off'}
           </button>
 
           <button
@@ -102,6 +180,14 @@ export function DebugHud({
               Pose AI: <strong>{pose.poseFps} FPS</strong>
             </span>
             <span>
+              Seg AI:{' '}
+              <strong>
+                {segmentation.status === 'ready'
+                  ? `${segmentation.segFps} FPS (${segmentation.inferenceMs.toFixed(1)} ms · ${segmentation.delegate ?? ''}${segmentation.iosSafeguardActive ? ' iOS CPU' : ''})`
+                  : segmentation.status}
+              </strong>
+            </span>
+            <span>
               Inference: <strong>{pose.inferenceMs.toFixed(1)} ms</strong>
             </span>
             <span>
@@ -109,6 +195,16 @@ export function DebugHud({
             </span>
             <span>
               Shoulder Span: <strong>{garment.shoulderWidthScene.toFixed(2)} u</strong>
+            </span>
+            <span>
+              Torso Yaw: <strong>{garment.yawDeg}°</strong>
+            </span>
+            <span>
+              Forearm Occluders:{' '}
+              <strong>
+                L:{occlusion.leftForearmActive ? 'Active' : 'Off'} · R:
+                {occlusion.rightForearmActive ? 'Active' : 'Off'}
+              </strong>
             </span>
             <span>
               Template: <strong>{garment.templateId}</strong>

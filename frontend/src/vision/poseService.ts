@@ -4,10 +4,11 @@ import {
   type Landmark,
   type NormalizedLandmark,
 } from '@mediapipe/tasks-vision';
-import type { PoseDelegate, PoseError } from '../types/ar';
+import type { PoseDelegate, PoseError, PoseModelVariant } from '../types/ar';
 import {
   MEDIAPIPE_WASM_PATH,
   POSE_INFERENCE_MIN_INTERVAL_MS,
+  POSE_LANDMARKER_FULL_URL,
   POSE_LANDMARKER_LITE_URL,
   POSE_LANDMARKER_OPTIONS,
 } from './config';
@@ -22,14 +23,20 @@ export interface PoseDetectionFrame {
 export interface PoseServiceConfig {
   wasmBasePath: string;
   modelAssetPath: string;
+  modelVariant: PoseModelVariant;
   minInferenceIntervalMs: number;
 }
 
 const DEFAULT_POSE_SERVICE_CONFIG: PoseServiceConfig = {
   wasmBasePath: MEDIAPIPE_WASM_PATH,
   modelAssetPath: POSE_LANDMARKER_LITE_URL,
+  modelVariant: 'lite',
   minInferenceIntervalMs: POSE_INFERENCE_MIN_INTERVAL_MS,
 };
+
+export function getPoseModelUrl(variant: PoseModelVariant): string {
+  return variant === 'full' ? POSE_LANDMARKER_FULL_URL : POSE_LANDMARKER_LITE_URL;
+}
 
 function toErrorDetails(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -50,8 +57,13 @@ export class PoseService {
   private lastAttemptMs = -Infinity;
   private disposed = false;
 
+  private modelVariant: PoseModelVariant;
+  private modelAssetPath: string;
+
   constructor(config: Partial<PoseServiceConfig> = {}) {
     this.config = { ...DEFAULT_POSE_SERVICE_CONFIG, ...config };
+    this.modelVariant = config.modelVariant ?? 'lite';
+    this.modelAssetPath = config.modelAssetPath ?? getPoseModelUrl(this.modelVariant);
   }
 
   public isReady(): boolean {
@@ -64,6 +76,41 @@ export class PoseService {
 
   public getActiveDelegate(): PoseDelegate | null {
     return this.activeDelegate;
+  }
+
+  public getModelVariant(): PoseModelVariant {
+    return this.modelVariant;
+  }
+
+  public async setModelVariant(variant: PoseModelVariant): Promise<{ delegate: PoseDelegate }> {
+    if (this.disposed) {
+      throw {
+        code: 'MODEL_LOAD_FAILED',
+        message: 'PoseService has already been disposed.',
+      } satisfies PoseError;
+    }
+    if (variant === this.modelVariant && this.landmarker && this.activeDelegate) {
+      return { delegate: this.activeDelegate };
+    }
+
+    // Wait for any in-flight init before swapping models
+    if (this.initPromise) {
+      try {
+        await this.initPromise;
+      } catch {
+        // Ignore previous init failure when switching model variant
+      }
+    }
+
+    if (this.landmarker) {
+      this.landmarker.close();
+      this.landmarker = null;
+      this.activeDelegate = null;
+    }
+    this.resetFrameTracking();
+    this.modelVariant = variant;
+    this.modelAssetPath = getPoseModelUrl(variant);
+    return this.init();
   }
 
   public resetFrameTracking(): void {
@@ -118,7 +165,7 @@ export class PoseService {
     try {
       const landmarker = await PoseLandmarker.createFromOptions(visionFileset, {
         baseOptions: {
-          modelAssetPath: this.config.modelAssetPath,
+          modelAssetPath: this.modelAssetPath,
           delegate: 'GPU',
         },
         ...POSE_LANDMARKER_OPTIONS,
@@ -144,7 +191,7 @@ export class PoseService {
     try {
       const landmarker = await PoseLandmarker.createFromOptions(visionFileset, {
         baseOptions: {
-          modelAssetPath: this.config.modelAssetPath,
+          modelAssetPath: this.modelAssetPath,
           delegate: 'CPU',
         },
         ...POSE_LANDMARKER_OPTIONS,

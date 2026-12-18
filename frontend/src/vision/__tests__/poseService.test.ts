@@ -168,4 +168,22 @@ describe('PoseService', () => {
     expect(mockClose).toHaveBeenCalledTimes(1);
     expect(service.isDisposed()).toBe(true);
   });
+
+  it('switches cleanly between Lite and Full pose models', async () => {
+    const service = new PoseService({ modelVariant: 'lite' });
+    await service.init();
+    expect(service.getModelVariant()).toBe('lite');
+    expect(mockCreateFromOptions.mock.calls[0][1].baseOptions.modelAssetPath).toContain(
+      'pose_landmarker_lite',
+    );
+
+    await service.setModelVariant('full');
+    expect(mockClose).toHaveBeenCalledTimes(1);
+    expect(service.getModelVariant()).toBe('full');
+    expect(mockCreateFromOptions.mock.calls[1][1].baseOptions.modelAssetPath).toContain(
+      'pose_landmarker_full',
+    );
+
+    service.dispose();
+  });
 });

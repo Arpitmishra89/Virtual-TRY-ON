@@ -40,19 +40,19 @@ export interface GarmentTemplateSpec {
 
 /**
  * Multiplier converting skeletal glenohumeral shoulder distance (landmarks 11-12)
- * into outer garment shoulder width.
+ * into outer garment shoulder width (accounts for deltoids and clothing thickness).
  */
-export const GARMENT_SHOULDER_FIT_MULTIPLIER = 1.32;
+export const GARMENT_SHOULDER_FIT_MULTIPLIER = 1.62;
 
 /**
  * Multiplier converting measured torso height into garment vertical scale.
  */
-export const GARMENT_TORSO_HEIGHT_MULTIPLIER = 1.12;
+export const GARMENT_TORSO_HEIGHT_MULTIPLIER = 1.18;
 
 /**
  * Fallback torso height-to-shoulder-width ratio when hips (23, 24) are outside the frame.
  */
-export const FALLBACK_TORSO_TO_SHOULDER_RATIO = 1.38;
+export const FALLBACK_TORSO_TO_SHOULDER_RATIO = 1.42;
 
 export const GARMENT_TEMPLATES: Record<GarmentTemplateId, GarmentTemplateSpec> = {
   crewneck: {
@@ -60,15 +60,15 @@ export const GARMENT_TEMPLATES: Record<GarmentTemplateId, GarmentTemplateSpec> =
     label: 'Crewneck Tee',
     description: 'Classic athletic fit with short sleeves and rib crew collar',
     torsoWidth: 1.0,
-    hemWidth: 0.94,
+    hemWidth: 0.96,
     torsoLength: 1.24,
-    torsoDepth: 0.34,
-    collarRadius: 0.21,
-    collarDip: 0.14,
-    shoulderAnchorYRatio: 0.37,
+    torsoDepth: 0.36,
+    collarRadius: 0.26,
+    collarDip: 0.13,
+    shoulderAnchorYRatio: 0.43,
     sleeveLength: 0.36,
-    sleeveRadius: 0.16,
-    cuffRadius: 0.135,
+    sleeveRadius: 0.165,
+    cuffRadius: 0.14,
     sleeveAngleRad: 0.54,
     roughness: 0.86,
     metalness: 0.02,
@@ -83,10 +83,10 @@ export const GARMENT_TEMPLATES: Record<GarmentTemplateId, GarmentTemplateSpec> =
     torsoWidth: 1.16,
     hemWidth: 1.18,
     torsoLength: 1.34,
-    torsoDepth: 0.4,
-    collarRadius: 0.22,
+    torsoDepth: 0.42,
+    collarRadius: 0.27,
     collarDip: 0.11,
-    shoulderAnchorYRatio: 0.37,
+    shoulderAnchorYRatio: 0.43,
     sleeveLength: 0.48,
     sleeveRadius: 0.2,
     cuffRadius: 0.18,
@@ -102,14 +102,14 @@ export const GARMENT_TEMPLATES: Record<GarmentTemplateId, GarmentTemplateSpec> =
     label: 'Long Sleeve',
     description: 'Tailored knit torso with full-length tapered sleeves',
     torsoWidth: 0.98,
-    hemWidth: 0.92,
+    hemWidth: 0.94,
     torsoLength: 1.24,
-    torsoDepth: 0.34,
-    collarRadius: 0.2,
-    collarDip: 0.13,
-    shoulderAnchorYRatio: 0.37,
+    torsoDepth: 0.36,
+    collarRadius: 0.25,
+    collarDip: 0.12,
+    shoulderAnchorYRatio: 0.43,
     sleeveLength: 0.92,
-    sleeveRadius: 0.15,
+    sleeveRadius: 0.155,
     cuffRadius: 0.095,
     sleeveAngleRad: 0.78,
     roughness: 0.84,

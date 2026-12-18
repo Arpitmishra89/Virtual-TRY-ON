@@ -109,3 +109,4 @@ class CatalogStore:
         tmp_path = self.catalog_path.with_suffix(".tmp")
         tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         tmp_path.replace(self.catalog_path)
+

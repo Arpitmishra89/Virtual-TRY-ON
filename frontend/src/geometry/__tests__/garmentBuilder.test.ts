@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import {
   GARMENT_BONE_NAMES,
+  applyGarmentMaterialTexture,
   buildProceduralGarment,
   buildTorsoGeometry,
   disposeGarmentGroup,
@@ -138,5 +139,25 @@ describe('garmentTemplates & garmentBuilder (Phase 3 SkinnedMesh)', () => {
     expect(mat0Spy).toHaveBeenCalledTimes(1);
     expect(mat1Spy).toHaveBeenCalledTimes(1);
     expect(texSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('swaps custom merchant textures and trim color without rebuilding geometry', () => {
+    const built = buildProceduralGarment('crewneck');
+    const mats = built.skinnedMesh.material as THREE.MeshStandardMaterial[];
+    const originalGeom = built.skinnedMesh.geometry;
+    const defaultMap = mats[0].map;
+
+    const customTex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    applyGarmentMaterialTexture(built.group, customTex, '#dc2626');
+
+    expect(built.skinnedMesh.geometry).toBe(originalGeom);
+    expect(mats[0].map).toBe(customTex);
+    expect(mats[1].color.getHexString()).toBe('dc2626');
+
+    applyGarmentMaterialTexture(built.group, null);
+    expect(mats[0].map).toBe(defaultMap);
+
+    customTex.dispose();
+    disposeGarmentGroup(built.group);
   });
 });

@@ -75,3 +75,4 @@ export async function deleteMerchantGarment(garmentId: string): Promise<void> {
     throw new Error(await parseErrorDetail(res));
   }
 }
+

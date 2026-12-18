@@ -301,52 +301,6 @@ export function App() {
 
   // Lazy-load ImageSegmenter only after camera & PoseLandmarker are live
   useEffect(() => {
-    let active = true;
-    void listMerchantGarments().then(({ online, garments }) => {
-      if (!active) {
-        return;
-      }
-      setBackendOnline(online);
-      setMerchantGarments(garments);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleSelectBuiltInTemplate = useCallback((nextId: GarmentTemplateId) => {
-    setSelectedMerchantGarment(null);
-    setTemplateId(nextId);
-  }, []);
-
-  const handleSelectMerchantGarment = useCallback((garment: MerchantGarment) => {
-    setTemplateId(garment.template_id);
-    setSelectedMerchantGarment(garment);
-    setShowGarment(true);
-  }, []);
-
-  const handleMerchantUploaded = useCallback((garment: MerchantGarment) => {
-    setBackendOnline(true);
-    setMerchantGarments((prev) => [garment, ...prev.filter((item) => item.id !== garment.id)]);
-    setTemplateId(garment.template_id);
-    setSelectedMerchantGarment(garment);
-    setShowGarment(true);
-  }, []);
-
-  const handleDeleteMerchantGarment = useCallback(async (garmentId: string) => {
-    try {
-      await deleteMerchantGarment(garmentId);
-      setMerchantGarments((prev) => prev.filter((item) => item.id !== garmentId));
-      setSelectedMerchantGarment((prev) => (prev?.id === garmentId ? null : prev));
-    } catch {
-      // Refresh catalog status silently if delete failed due to server disconnect
-      const refreshed = await listMerchantGarments();
-      setBackendOnline(refreshed.online);
-      setMerchantGarments(refreshed.garments);
-    }
-  }, []);
-
-  useEffect(() => {
     if (
       enableSegmentation &&
       cameraState.status === 'active' &&

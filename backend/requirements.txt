@@ -7,3 +7,4 @@ numpy>=2.1.0,<3.0.0
 opencv-python-headless>=4.10.0.84,<5.0.0
 httpx>=0.27.0,<1.0.0
 pytest>=8.3.0,<9.0.0
+

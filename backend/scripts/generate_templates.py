@@ -87,3 +87,4 @@ if __name__ == "__main__":
     generate_uv_guides()
     generate_sample_flat_lays()
     print(f"Generated UV guides in {TEMPLATES_DIR} and sample garments in {SAMPLES_DIR}")
+

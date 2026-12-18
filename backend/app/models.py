@@ -25,3 +25,4 @@ class HealthResponse(BaseModel):
     enable_rembg: bool
     supported_templates: list[TemplateId]
     garment_count: int
+

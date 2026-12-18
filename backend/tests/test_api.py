@@ -134,3 +134,4 @@ def test_invalid_mime_type_and_corrupt_image_rejection(client: TestClient) -> No
 
     missing_del = client.delete("/api/garments/nonexistent")
     assert missing_del.status_code == 404
+

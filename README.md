@@ -2,7 +2,7 @@
 
 Browser-based Live AR Virtual Try-On built incrementally with React, TypeScript, Vite, Three.js (`0.187.0`), and MediaPipe Tasks Vision (`1.4.0`).
 
-> **Current Milestone:** **Phase 4 — Full Occlusion (4A Depth Proxies + 4B `ImageSegmenter` Foreground Compositing)** — calibrated metric depth capsules, 3-frame forearm hysteresis, lazy-loaded `selfie_multiclass_256x256` segmentation with iOS Safari CPU safeguard, 3-frame temporal mask ring buffer, and WebGL 2 GLSL foreground compositing.
+> **Current Milestone:** **Phase 5 — Merchant UV Pipeline** — standalone FastAPI backend (`backend/`) converting flat-lay T-shirt photos into UV-projected WebP textures + thumbnail catalog, paired with the frontend Merchant Upload drawer, garment carousel, studio IBL (`RoomEnvironment`), and real-time 3D texture swapping (all webcam frames remain strictly browser-local).
 
 ## Project Structure
 
@@ -11,19 +11,39 @@ ThreeJs/
 ├── AGENTS.md                   # Engineering rules, pinned stack, and milestone protocol
 ├── README.md                   # Setup and verification instructions
 ├── docs/
-│   └── ARCHITECTURE.md         # Module architecture, rig & occlusion specs, status, and roadmap
+│   └── ARCHITECTURE.md         # Module architecture, UV & occlusion specs, status, and roadmap
+├── backend/
+│   ├── .env.example
+│   ├── requirements.txt
+│   ├── assets/
+│   │   ├── templates/          # Reference 2D UV guide PNGs (crewneck, oversized, longsleeve)
+│   │   └── samples/            # Generated sample flat-lay garment PNGs
+│   ├── scripts/
+│   │   ├── generate_templates.py
+│   │   └── blender_bake_example.py
+│   ├── app/
+│   │   ├── config.py
+│   │   ├── main.py             # FastAPI endpoints (/api/health, /api/garments, upload/delete)
+│   │   ├── models.py
+│   │   ├── storage.py          # StorageAdapter (LocalStorageAdapter default, S3 stub)
+│   │   └── services/
+│   │       └── uv_pipeline.py  # Background removal, lighting cleanup & cylindrical UV projection
+│   └── tests/
+│       └── test_api.py
 └── frontend/
     ├── package.json            # Pinned dependencies (three@0.187.0, @mediapipe/tasks-vision@1.4.0)
     ├── package-lock.json
     ├── tsconfig.json
-    ├── vite.config.ts
+    ├── vite.config.ts          # Includes dev proxy (/api and /static -> http://127.0.0.1:8000)
+    ├── public/models/          # Optional drop-in Draco/glTF garment meshes
     ├── index.html
     └── src/
-        ├── App.tsx             # Root UI composition and camera/pose/segmenter/garment lifecycle
+        ├── App.tsx             # Root UI composition and camera/pose/segmenter/merchant lifecycle
         ├── main.tsx
         ├── index.css
         ├── testSetup.ts
-        ├── types/ar.ts         # Shared Input, Vision, Tracking, Geometry, and Renderer contracts
+        ├── api/merchantClient.ts
+        ├── types/ar.ts
         ├── input/
         │   ├── webcamService.ts
         │   └── __tests__/webcamService.test.ts
@@ -44,8 +64,12 @@ ThreeJs/
         │   ├── garmentTemplates.ts
         │   ├── garmentTexture.ts
         │   ├── garmentBuilder.ts
-        │   └── __tests__/garmentBuilder.test.ts
+        │   ├── glbGarmentLoader.ts
+        │   └── __tests__/
+        │       ├── garmentBuilder.test.ts
+        │       └── glbGarmentLoader.test.ts
         ├── rendering/
+        │   ├── ambientLightEstimator.ts
         │   ├── foregroundCompositor.ts
         │   ├── garmentPlacement.ts
         │   ├── landmarkOverlay.ts
@@ -53,6 +77,7 @@ ThreeJs/
         │   ├── poseRigSolver.ts
         │   ├── tryOnRenderer.ts
         │   └── __tests__/
+        │       ├── ambientLightEstimator.test.ts
         │       ├── foregroundCompositor.test.ts
         │       ├── garmentPlacement.test.ts
         │       ├── occlusionManager.test.ts
@@ -62,13 +87,38 @@ ThreeJs/
             ├── CameraControls.tsx
             ├── DebugHud.tsx
             ├── ErrorBanner.tsx
+            ├── MerchantUploadDrawer.tsx
             ├── TemplateSelector.tsx
             └── TryOnViewport.tsx
 ```
 
 ## Local Setup & Commands
 
-Run all commands inside `frontend/`:
+### 1. Backend (FastAPI Merchant Pipeline)
+
+On Windows PowerShell:
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts\generate_templates.py
+.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+On macOS / Linux:
+
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python scripts/generate_templates.py
+.venv/bin/python -m pytest -v
+.venv/bin/python -m uvicorn app.main:app --reload --port 8000
+```
+
+### 2. Frontend (React + Vite + Three.js)
 
 ```bash
 cd frontend
@@ -79,30 +129,15 @@ npm run build
 npm run dev
 ```
 
-On Windows PowerShell:
+Then open `http://localhost:5173` in your browser. (If the backend is offline, the frontend falls back cleanly to built-in templates.)
 
-```powershell
-cd frontend
-npm install
-npx tsc --noEmit
-npm run test
-npm run build
-npm run dev
-```
+## Phase 5 Manual Verification Checklist
 
-Then open `http://localhost:5173` in your browser.
-
-## Phase 4 Manual Verification Checklist
-
-1. Start the dev server (`npm run dev`) and open `http://localhost:5173`.
-2. Click **Start Camera**:
-   - Confirm `PoseLandmarker` starts first without blocking the camera feed, and `Seg AI` lazy-loads right after (`Seg: ... FPS` appears in header & Debug HUD).
-3. **Foreground Skin, Hair & Hands Preservation:**
-   - Pass your bare hand/fingers in front of the shirt chest and collar: confirm your hand/fingers and hair stay cleanly in front of the shirt without capsule clipping.
-   - Confirm the shirt still covers your existing clothes (`clothes` class) cleanly.
-4. **Mask & Capsule Debug Toggles:**
-   - Toggle **Mask Preview: On** to inspect the color-coded multiclass segmentation mask (`hair` amber, `body-skin` rose, `face-skin` cyan, `clothes` emerald).
-   - Toggle **Skin/Hair Seg: Off / On** and **Depth Occlusion: Off / On** to compare depth-proxy occlusion vs. full depth + segmentation compositing.
+1. Start both servers (`uvicorn app.main:app --port 8000` in `backend/` and `npm run dev` in `frontend/`).
+2. Open `http://localhost:5173` and click **Merchant Upload**.
+3. Upload one of the generated sample flat-lay images from `backend/assets/samples/` (or your own flat-lay T-shirt photo), choose a template (`Crewneck Tee`, `Oversized Tee`, `Longsleeve Tee`), and click **Generate UV & Wear in AR**.
+4. Confirm the generated `1024×1024` WebP UV preview displays inside the drawer and immediately renders on the 3D garment in the live camera feed.
+5. Switch between built-in templates and uploaded merchant cards, and test deleting an uploaded garment card.
 
 ## Milestone Status
 
@@ -111,5 +146,6 @@ Then open `http://localhost:5173` in your browser.
 - **Phase 2 (Garment Overlay):** Implemented & Tested (verified in live browser)
 - **Phase 3 (Garment Deformation):** Implemented & Tested (verified in live browser)
 - **Phase 4A (Depth-Proxy Occlusion):** Implemented & Tested (verified in live browser)
-- **Phase 4B (`ImageSegmenter` Compositing):** Implemented & Unit Tested (live webcam segmentation check pending)
-- **Phase 5 (Merchant Pipeline):** Planned
+- **Phase 4B (`ImageSegmenter` Compositing):** Implemented & Unit Tested
+- **Phase 5 (Merchant Pipeline):** Implemented & Unit Tested (backend `pytest` + frontend Vitest/build verified; live end-to-end upload check pending)
+- **Phase 6 (Optimization):** Planned

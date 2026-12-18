@@ -345,25 +345,61 @@ function measureLowerTorsoWidth(
   return maxX - minX;
 }
 
-export function normalizeClothMaterials(mesh: THREE.Mesh): void {
-  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-  for (const mat of materials) {
-    if (mat instanceof THREE.MeshStandardMaterial) {
-      if (!mat.envMap && !mat.metalnessMap) {
-        // Many Sketchfab/Marvelous Designer exports set high metalness (~0.77) without an envMap,
-        // which makes cotton garments render dark metallic gray under ambient/directional lights.
-        if (mat.metalness > 0.15) {
-          mat.metalness = 0.05;
-        }
-        mat.roughness = Math.max(mat.roughness, 0.78);
-      }
-      if (!mat.normalMap) {
-        mat.normalMap = createFabricNormalMap();
-        mat.normalScale = new THREE.Vector2(0.32, 0.32);
-      }
-      mat.needsUpdate = true;
+export function normalizeClothMaterials(
+  mesh: THREE.Mesh,
+  upgradedCache?: Map<THREE.Material, THREE.MeshPhysicalMaterial>,
+): void {
+  const srcList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  const outList = srcList.map((mat) => {
+    if (!(mat instanceof THREE.MeshStandardMaterial)) {
+      return mat;
     }
-  }
+
+    let physical: THREE.MeshPhysicalMaterial;
+    if (mat instanceof THREE.MeshPhysicalMaterial) {
+      physical = mat;
+    } else if (upgradedCache?.has(mat)) {
+      return upgradedCache.get(mat)!;
+    } else {
+      physical = new THREE.MeshPhysicalMaterial({
+        name: mat.name,
+        color: mat.color,
+        map: mat.map,
+        normalMap: mat.normalMap,
+        normalScale: mat.normalScale.clone(),
+        roughnessMap: mat.roughnessMap,
+        metalnessMap: mat.metalnessMap,
+        aoMap: mat.aoMap,
+        aoMapIntensity: mat.aoMapIntensity,
+        roughness: mat.roughness,
+        metalness: mat.metalness,
+        side: mat.side,
+        transparent: mat.transparent,
+        opacity: mat.opacity,
+        alphaTest: mat.alphaTest,
+      });
+      upgradedCache?.set(mat, physical);
+      mat.dispose();
+    }
+
+    if (!physical.envMap && !physical.metalnessMap) {
+      if (physical.metalness > 0.15) {
+        physical.metalness = 0.05;
+      }
+      physical.roughness = Math.max(physical.roughness, 0.78);
+    }
+    if (!physical.normalMap) {
+      physical.normalMap = createFabricNormalMap();
+      physical.normalScale = new THREE.Vector2(0.32, 0.32);
+    }
+    physical.sheen = Math.max(physical.sheen, 0.5);
+    physical.sheenRoughness = 0.74;
+    physical.sheenColor = physical.color.clone().lerp(new THREE.Color('#ffffff'), 0.5);
+    physical.needsUpdate = true;
+    return physical;
+  });
+
+  mesh.material = Array.isArray(mesh.material) ? outList : outList[0];
 }
 
 /**
@@ -442,11 +478,12 @@ export async function tryLoadGlbGarment(
     );
   }
 
+  const upgradedMaterials = new Map<THREE.Material, THREE.MeshPhysicalMaterial>();
   modelRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
       obj.frustumCulled = false;
       obj.renderOrder = 1;
-      normalizeClothMaterials(obj);
+      normalizeClothMaterials(obj, upgradedMaterials);
     }
   });
 

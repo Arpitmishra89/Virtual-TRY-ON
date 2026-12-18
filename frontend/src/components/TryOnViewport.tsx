@@ -4,10 +4,13 @@ import { TryOnRenderer, type TelemetrySnapshot } from '../rendering/tryOnRendere
 import type {
   CameraResolution,
   CameraStatus,
+  FitSize,
   GarmentTemplateId,
   OneEuroFilterParams,
   PoseError,
   PoseStatus,
+  QualityProfile,
+  QualityTierMode,
   SegmenterStatus,
 } from '../types/ar';
 import type { PoseService } from '../vision/poseService';
@@ -34,12 +37,16 @@ interface TryOnViewportProps {
   customTextureUrl: string | null;
   customDominantColor: string | null;
   poseLocked: boolean;
+  fitSize: FitSize;
+  qualityTierMode: QualityTierMode;
   filterParams: OneEuroFilterParams;
   resolution: CameraResolution | null;
   onTelemetry: (snapshot: TelemetrySnapshot) => void;
   onPoseError: (error: PoseError) => void;
   onSegmenterError: (error: PoseError) => void;
   onContextLostChange: (lost: boolean) => void;
+  onQualityTierChange: (profile: QualityProfile) => void;
+  onRegisterSnapshotCapture?: (fn: (() => string | null) | null) => void;
 }
 
 /**
@@ -67,17 +74,35 @@ export function TryOnViewport({
   customTextureUrl,
   customDominantColor,
   poseLocked,
+  fitSize,
+  qualityTierMode,
   filterParams,
   resolution,
   onTelemetry,
   onPoseError,
   onSegmenterError,
   onContextLostChange,
+  onQualityTierChange,
+  onRegisterSnapshotCapture,
 }: TryOnViewportProps) {
   const outerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<TryOnRenderer | null>(null);
+  const callbacksRef = useRef({
+    onTelemetry,
+    onPoseError,
+    onSegmenterError,
+    onContextLostChange,
+    onQualityTierChange,
+  });
+  callbacksRef.current = {
+    onTelemetry,
+    onPoseError,
+    onSegmenterError,
+    onContextLostChange,
+    onQualityTierChange,
+  };
 
   const aspectRatio =
     resolution && resolution.height > 0 ? resolution.width / resolution.height : 16 / 9;
@@ -147,21 +172,26 @@ export function TryOnViewport({
       filterParams,
       poseService,
       segmenterService,
-      onTelemetry,
-      onPoseError,
-      onSegmenterError,
-      onContextLost: () => onContextLostChange(true),
-      onContextRestored: () => onContextLostChange(false),
+      onTelemetry: (snapshot) => callbacksRef.current.onTelemetry(snapshot),
+      onPoseError: (err) => callbacksRef.current.onPoseError(err),
+      onSegmenterError: (err) => callbacksRef.current.onSegmenterError(err),
+      onContextLost: () => callbacksRef.current.onContextLostChange(true),
+      onContextRestored: () => callbacksRef.current.onContextLostChange(false),
+      onQualityTierChange: (profile) => callbacksRef.current.onQualityTierChange(profile),
     });
 
     rendererRef.current = engine;
+    onRegisterSnapshotCapture?.(() => engine.captureSnapshotDataUrl());
     engine.start();
 
     return () => {
+      onRegisterSnapshotCapture?.(null);
       rendererRef.current = null;
       engine.dispose();
     };
-  }, [onTelemetry, onPoseError, onSegmenterError, onContextLostChange]);
+    // Instantiate TryOnRenderer once per mount; option updates flow via setter effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     rendererRef.current?.setPoseService(poseService);
@@ -230,6 +260,14 @@ export function TryOnViewport({
   useEffect(() => {
     rendererRef.current?.setFilterParams(filterParams);
   }, [filterParams]);
+
+  useEffect(() => {
+    rendererRef.current?.setQualityTierMode(qualityTierMode);
+  }, [qualityTierMode]);
+
+  useEffect(() => {
+    rendererRef.current?.setFitSize(fitSize);
+  }, [fitSize]);
 
   useEffect(() => {
     rendererRef.current?.setVideoElement(

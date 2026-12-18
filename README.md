@@ -2,7 +2,7 @@
 
 Browser-based Live AR Virtual Try-On built incrementally with React, TypeScript, Vite, Three.js (`0.187.0`), and MediaPipe Tasks Vision (`1.4.0`).
 
-> **Current Milestone:** **Phase 5 — Merchant UV Pipeline** — standalone FastAPI backend (`backend/`) converting flat-lay T-shirt photos into UV-projected WebP textures + thumbnail catalog, paired with the frontend Merchant Upload drawer, garment carousel, studio IBL (`RoomEnvironment`), and real-time 3D texture swapping (all webcam frames remain strictly browser-local).
+> **Current Milestone:** **Phase 6 — Optimization** — 10-cycle measured `QualityTierManager` (`auto | high | balanced | low`), dynamic DPR clamping (`1.0`–`1.5`), adaptive segmentation stride & `640×480` low-tier webcam cap, Rollup vendor chunk splitting (`three-vendor`, `mediapipe-vendor`, `ui-vendor`), LRU merchant texture cache bounds (`<= 8` textures), and mobile touch/viewport polish.
 
 ## Project Structure
 
@@ -51,9 +51,11 @@ ThreeJs/
         │   ├── config.ts
         │   ├── poseService.ts
         │   ├── segmenterService.ts
+        │   ├── tierManager.ts
         │   └── __tests__/
         │       ├── poseService.test.ts
-        │       └── segmenterService.test.ts
+        │       ├── segmenterService.test.ts
+        │       └── tierManager.test.ts
         ├── tracking/
         │   ├── landmarkMapper.ts
         │   ├── oneEuroFilter.ts
@@ -148,4 +150,4 @@ Then open `http://localhost:5173` in your browser. (If the backend is offline, t
 - **Phase 4A (Depth-Proxy Occlusion):** Implemented & Tested (verified in live browser)
 - **Phase 4B (`ImageSegmenter` Compositing):** Implemented & Unit Tested
 - **Phase 5 (Merchant Pipeline):** Implemented & Unit Tested (backend `pytest` + frontend Vitest/build verified; live end-to-end upload check pending)
-- **Phase 6 (Optimization):** Planned
+- **Phase 6 (Optimization):** Implemented & Unit Tested (`QualityTierManager`, bundle chunk splitting, LRU texture cache, and mobile responsive polish verified via Vitest & build; live mobile/device profiling pending)

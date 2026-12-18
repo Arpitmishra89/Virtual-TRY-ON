@@ -18,14 +18,18 @@ import {
 } from '../tracking/landmarkMapper';
 import { PoseLandmarkSmoother } from '../tracking/oneEuroFilter';
 import type {
+  FitSize,
   GarmentMetrics,
   GarmentTemplateId,
   MappedLandmark,
   OcclusionMetrics,
   OneEuroFilterParams,
+  PerformanceMetrics,
   PoseError,
   PoseMetrics,
   PoseStatus,
+  QualityProfile,
+  QualityTierMode,
   RendererMetrics,
   SegmentationMetrics,
   SegmenterStatus,
@@ -34,6 +38,7 @@ import type {
 import { POSE_LANDMARK_COUNT } from '../vision/config';
 import type { PoseService } from '../vision/poseService';
 import type { SegmenterService } from '../vision/segmenterService';
+import { QualityTierManager } from '../vision/tierManager';
 import { AmbientLightEstimator } from './ambientLightEstimator';
 import { ForegroundCompositor } from './foregroundCompositor';
 import {
@@ -59,6 +64,7 @@ const CAMERA_FOV_DEG = 45;
 const CAMERA_Z = 4;
 const BASE_HEMI_INTENSITY = 1.0;
 const BASE_DIR_INTENSITY = 1.45;
+const MAX_CUSTOM_TEXTURES = 8;
 
 export interface TelemetrySnapshot {
   renderer: RendererMetrics;
@@ -66,6 +72,7 @@ export interface TelemetrySnapshot {
   garment: GarmentMetrics;
   occlusion: OcclusionMetrics;
   segmentation: SegmentationMetrics;
+  performance: PerformanceMetrics;
 }
 
 export interface TryOnRendererOptions {
@@ -90,11 +97,15 @@ export interface TryOnRendererOptions {
   onSegmenterError?: (error: PoseError) => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
+  onQualityTierChange?: (profile: QualityProfile) => void;
 }
 
-export function computeClampedDpr(devicePixelRatio: number | undefined): number {
+export function computeClampedDpr(
+  devicePixelRatio: number | undefined,
+  maxDpr = RENDERER_MAX_DPR,
+): number {
   const safeDpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  return Math.min(safeDpr, RENDERER_MAX_DPR);
+  return Math.min(safeDpr, maxDpr);
 }
 
 /**
@@ -158,6 +169,8 @@ export class TryOnRenderer {
   private readonly onSegmenterError?: (error: PoseError) => void;
   private readonly onContextLost?: () => void;
   private readonly onContextRestored?: () => void;
+  private readonly onQualityTierChange?: (profile: QualityProfile) => void;
+  private readonly tierManager = new QualityTierManager();
 
   private poseService: PoseService | null;
   private segmenterService: SegmenterService | null;
@@ -186,7 +199,9 @@ export class TryOnRenderer {
 
   private width = 1;
   private height = 1;
+  private maxDpr = RENDERER_MAX_DPR;
   private dpr = 1;
+  private fitScaleMultiplier = 1;
   private frustumHalfWidth = 1;
   private frustumHalfHeight = 1;
   private mirrored: boolean;
@@ -212,8 +227,11 @@ export class TryOnRenderer {
     this.onSegmenterError = options.onSegmenterError;
     this.onContextLost = options.onContextLost;
     this.onContextRestored = options.onContextRestored;
+    this.onQualityTierChange = options.onQualityTierChange;
 
-    this.dpr = computeClampedDpr(window.devicePixelRatio);
+    const initialProfile = this.tierManager.getActiveProfile();
+    this.maxDpr = initialProfile.maxDpr;
+    this.dpr = computeClampedDpr(window.devicePixelRatio, this.maxDpr);
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       alpha: true,
@@ -368,6 +386,79 @@ export class TryOnRenderer {
 
   public setSegmenterService(segmenterService: SegmenterService | null): void {
     this.segmenterService = segmenterService;
+    if (segmenterService) {
+      segmenterService.setFrameStride(this.tierManager.getActiveProfile().segmenterStride);
+    }
+  }
+
+  public setQualityTierMode(mode: QualityTierMode): void {
+    const profile = this.tierManager.setMode(mode);
+    this.applyQualityProfile(profile);
+    this.onQualityTierChange?.(profile);
+    this.emitTelemetry();
+  }
+
+  public getQualityProfile(): QualityProfile {
+    return this.tierManager.getActiveProfile();
+  }
+
+  public setFitSize(fitSize: FitSize): void {
+    const nextMult = fitSize === 'slim' ? 0.93 : fitSize === 'relaxed' ? 1.08 : 1.0;
+    if (this.fitScaleMultiplier === nextMult) {
+      return;
+    }
+    this.fitScaleMultiplier = nextMult;
+    if (this.placementScratch.anchored) {
+      this.applyGarmentPlacement();
+    }
+  }
+
+  public captureSnapshotDataUrl(): string | null {
+    if (
+      this.disposed ||
+      !this.videoElement ||
+      this.videoElement.readyState < 2 ||
+      this.videoElement.videoWidth <= 0 ||
+      this.videoElement.videoHeight <= 0
+    ) {
+      return null;
+    }
+
+    const outW = this.width;
+    const outH = this.height;
+    if (outW <= 1 || outH <= 1) {
+      return null;
+    }
+
+    const snapCanvas = document.createElement('canvas');
+    snapCanvas.width = outW;
+    snapCanvas.height = outH;
+    const ctx = snapCanvas.getContext('2d');
+    if (!ctx) {
+      return null;
+    }
+
+    // Draw mirrored/unmirrored webcam frame with object-cover aspect matching stage-frame
+    const vw = this.videoElement.videoWidth;
+    const vh = this.videoElement.videoHeight;
+    const scale = Math.max(outW / vw, outH / vh);
+    const drawW = vw * scale;
+    const drawH = vh * scale;
+    const dx = (outW - drawW) * 0.5;
+    const dy = (outH - drawH) * 0.5;
+
+    ctx.save();
+    if (this.mirrored) {
+      ctx.translate(outW, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(this.videoElement, dx, dy, drawW, drawH);
+    ctx.restore();
+
+    // Render fresh WebGL frame synchronously so the drawing buffer is populated right before drawImage
+    this.renderScenes(performance.now());
+    ctx.drawImage(this.canvas, 0, 0, outW, outH);
+    return snapCanvas.toDataURL('image/png');
   }
 
   public setSegmenterStatus(status: SegmenterStatus): void {
@@ -564,7 +655,7 @@ export class TryOnRenderer {
     }
     this.width = safeWidth;
     this.height = safeHeight;
-    this.dpr = computeClampedDpr(window.devicePixelRatio);
+    this.dpr = computeClampedDpr(window.devicePixelRatio, this.maxDpr);
 
     const aspect = safeWidth / safeHeight;
     const frustum = computeCameraFrustumAtPlane(CAMERA_FOV_DEG, aspect, CAMERA_Z, 0);
@@ -624,6 +715,13 @@ export class TryOnRenderer {
         segFps: this.currentSegFps,
         inferenceMs: this.lastSegInferenceMs,
         iosSafeguardActive: this.segmenterService?.isIosSafeguardActive() ?? false,
+      },
+      performance: {
+        tier: this.tierManager.getActiveTier(),
+        tierMode: this.tierManager.getMode(),
+        avgPoseInferenceMs: this.tierManager.getAvgPoseInferenceMs(),
+        maxDprApplied: this.maxDpr,
+        cachedCustomTextures: this.customTextureCache.size,
       },
     };
   }
@@ -715,7 +813,7 @@ export class TryOnRenderer {
     this.runPoseStep(nowMs);
     this.runSegmentationStep(nowMs);
     this.updateAmbientLighting(nowMs);
-    this.renderScenes();
+    this.renderScenes(nowMs);
 
     this.renderFrameCounter += 1;
     const elapsed = nowMs - this.lastMetricsMs;
@@ -735,6 +833,8 @@ export class TryOnRenderer {
     const estimate = this.ambientLightEstimator.sample(this.videoElement, nowMs);
     this.hemiLight.intensity = BASE_HEMI_INTENSITY * estimate.intensityScale;
     this.dirLight.intensity = BASE_DIR_INTENSITY * estimate.intensityScale;
+    const signedDirX = this.mirrored ? -estimate.lightDirX : estimate.lightDirX;
+    this.dirLight.position.set(signedDirX, estimate.lightDirY, 4);
     this.dirLight.color.setRGB(estimate.tintR, estimate.tintG, estimate.tintB);
     this.hemiLight.color.setRGB(
       0.97 * estimate.tintR,
@@ -746,10 +846,12 @@ export class TryOnRenderer {
     }
   }
 
-  private renderScenes(): void {
+  private renderScenes(nowMs: number): void {
+    const hasMask = this.foregroundCompositor.getUniformSnapshot().hasMaskData;
     const useCompositePass =
-      (this.enableSegmentation && this.foregroundCompositor.getUniformSnapshot().hasMaskData) ||
-      this.debugMaskPreview;
+      (this.enableSegmentation && hasMask) ||
+      this.debugMaskPreview ||
+      (this.garmentAnchorGroup.visible && this.tierManager.getActiveTier() !== 'low');
 
     if (useCompositePass) {
       this.renderer.setRenderTarget(this.foregroundCompositor.getRenderTarget());
@@ -759,6 +861,7 @@ export class TryOnRenderer {
         mirrored: this.mirrored,
         maskEnabled: this.enableSegmentation,
         debugMask: this.debugMaskPreview,
+        timeSec: nowMs * 0.001,
       });
     } else {
       this.renderer.setRenderTarget(null);
@@ -783,7 +886,8 @@ export class TryOnRenderer {
       !this.enableSegmentation ||
       !this.videoElement ||
       !this.segmenterService ||
-      !this.segmenterService.isReady()
+      !this.segmenterService.isReady() ||
+      this.segmenterService.getFrameStride() === 0
     ) {
       return;
     }
@@ -823,6 +927,16 @@ export class TryOnRenderer {
 
       this.poseFrameCounter += 1;
       this.lastInferenceMs = Number(detection.inferenceMs.toFixed(1));
+
+      const tierEval = this.tierManager.recordPoseSample(
+        detection.inferenceMs,
+        this.currentFps,
+        this.poseService.getActiveDelegate(),
+      );
+      if (tierEval.changed) {
+        this.applyQualityProfile(tierEval.profile);
+        this.onQualityTierChange?.(tierEval.profile);
+      }
 
       if (detection.landmarks.length === 0) {
         this.emptyPoseFrames += 1;
@@ -1026,27 +1140,71 @@ export class TryOnRenderer {
 
     const cached = this.customTextureCache.get(url);
     if (cached) {
+      // Refresh LRU position on reuse
+      this.customTextureCache.delete(url);
+      this.customTextureCache.set(url, cached);
       applyGarmentMaterialTexture(this.activeGarment.group, cached, this.activeCustomDominantColor);
       return;
     }
 
     const targetTemplate = this.activeTemplateId;
     const dominantColor = this.activeCustomDominantColor;
-    this.textureLoader.load(url, (loadedTex) => {
-      if (this.disposed) {
-        loadedTex.dispose();
-        return;
-      }
-      loadedTex.colorSpace = THREE.SRGBColorSpace;
-      loadedTex.wrapS = THREE.RepeatWrapping;
-      loadedTex.wrapT = THREE.ClampToEdgeWrapping;
-      loadedTex.needsUpdate = true;
-      this.customTextureCache.set(url, loadedTex);
+    this.textureLoader.load(
+      url,
+      (loadedTex) => {
+        if (this.disposed) {
+          loadedTex.dispose();
+          return;
+        }
+        loadedTex.colorSpace = THREE.SRGBColorSpace;
+        loadedTex.wrapS = THREE.RepeatWrapping;
+        loadedTex.wrapT = THREE.ClampToEdgeWrapping;
+        loadedTex.needsUpdate = true;
 
-      if (this.activeCustomTextureUrl === url && this.activeTemplateId === targetTemplate) {
-        applyGarmentMaterialTexture(this.activeGarment.group, loadedTex, dominantColor);
+        if (this.customTextureCache.size >= MAX_CUSTOM_TEXTURES) {
+          for (const [evictKey, evictTex] of this.customTextureCache.entries()) {
+            if (evictKey !== this.activeCustomTextureUrl) {
+              this.customTextureCache.delete(evictKey);
+              evictTex.dispose();
+              break;
+            }
+          }
+        }
+        this.customTextureCache.set(url, loadedTex);
+
+        if (this.activeCustomTextureUrl === url && this.activeTemplateId === targetTemplate) {
+          applyGarmentMaterialTexture(this.activeGarment.group, loadedTex, dominantColor);
+        }
+      },
+      undefined,
+      () => {
+        // Fallback gracefully to template default texture if backend static asset is unreachable
+        if (!this.disposed && this.activeCustomTextureUrl === url) {
+          applyGarmentMaterialTexture(this.activeGarment.group, null);
+        }
+      },
+    );
+  }
+
+  private applyQualityProfile(profile: QualityProfile): void {
+    this.maxDpr = profile.maxDpr;
+    const nextDpr = computeClampedDpr(window.devicePixelRatio, this.maxDpr);
+    if (nextDpr !== this.dpr) {
+      this.dpr = nextDpr;
+      this.renderer.setPixelRatio(this.dpr);
+      this.foregroundCompositor.resize(
+        Math.round(this.width * this.dpr),
+        Math.round(this.height * this.dpr),
+      );
+    }
+    if (this.segmenterService) {
+      this.segmenterService.setFrameStride(profile.segmenterStride);
+      if (profile.segmenterStride === 0) {
+        this.currentSegFps = 0;
+        this.lastSegInferenceMs = 0;
+        this.foregroundCompositor.clearMask();
       }
-    });
+    }
   }
 
   private applyGarmentPlacement(): void {
@@ -1059,13 +1217,14 @@ export class TryOnRenderer {
         mirrored: this.mirrored,
         worldLandmarks: this.lastWorldLandmarks,
         timestampMs: this.lastPoseTimestampMs,
+        fitScaleMultiplier: this.fitScaleMultiplier,
       },
     );
 
     if (!this.placementScratch.visible || !this.showGarment) {
       this.garmentAnchorGroup.visible = false;
       this.occlusionManager.clear();
-      const helper = this.rigHelpers.get(this.activeTemplateId);
+      const helper = this.getActiveRigHelper();
       if (helper) helper.visible = false;
       return;
     }
@@ -1104,6 +1263,7 @@ export class TryOnRenderer {
       this.activeGarment.spec,
       this.activeGarment.bones,
       this.rigSolverState,
+      this.lastWorldLandmarks,
     );
   }
 

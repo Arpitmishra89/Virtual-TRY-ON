@@ -1,6 +1,12 @@
 import { Shirt, Trash2, Upload } from 'lucide-react';
 import { GARMENT_TEMPLATE_LIST } from '../geometry/garmentTemplates';
-import type { GarmentTemplateId, MerchantGarment } from '../types/ar';
+import type { FitSize, GarmentTemplateId, MerchantGarment } from '../types/ar';
+
+const FIT_OPTIONS: ReadonlyArray<{ id: FitSize; label: string }> = [
+  { id: 'slim', label: 'Slim' },
+  { id: 'regular', label: 'Regular' },
+  { id: 'relaxed', label: 'Relaxed' },
+];
 
 interface TemplateSelectorProps {
   selectedTemplate: GarmentTemplateId;
@@ -9,11 +15,13 @@ interface TemplateSelectorProps {
   backendOnline: boolean;
   uploadDrawerOpen: boolean;
   showGarment: boolean;
+  fitSize: FitSize;
   onSelectTemplate: (templateId: GarmentTemplateId) => void;
   onSelectMerchantGarment: (garment: MerchantGarment) => void;
   onDeleteMerchantGarment: (garmentId: string) => void;
   onToggleUploadDrawer: () => void;
   onToggleGarment: () => void;
+  onFitSizeChange: (fitSize: FitSize) => void;
 }
 
 export function TemplateSelector({
@@ -23,11 +31,13 @@ export function TemplateSelector({
   backendOnline,
   uploadDrawerOpen,
   showGarment,
+  fitSize,
   onSelectTemplate,
   onSelectMerchantGarment,
   onDeleteMerchantGarment,
   onToggleUploadDrawer,
   onToggleGarment,
+  onFitSizeChange,
 }: TemplateSelectorProps) {
   return (
     <section className="template-bar" aria-label="Garment template and merchant catalog selection">
@@ -41,6 +51,20 @@ export function TemplateSelector({
         </div>
 
         <div className="controls-group">
+          <div className="fit-size-group" role="group" aria-label="Garment fit size">
+            {FIT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`btn btn-sm ${fitSize === opt.id ? 'btn-active' : 'btn-secondary'}`}
+                onClick={() => onFitSizeChange(opt.id)}
+                aria-pressed={fitSize === opt.id}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
             className={`btn btn-sm ${uploadDrawerOpen ? 'btn-active' : 'btn-secondary'}`}

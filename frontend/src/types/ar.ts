@@ -131,6 +131,27 @@ export interface SegmentationMetrics {
   iosSafeguardActive: boolean;
 }
 
+export type QualityTier = 'high' | 'balanced' | 'low';
+export type QualityTierMode = 'auto' | QualityTier;
+export type FitSize = 'slim' | 'regular' | 'relaxed';
+
+export interface QualityProfile {
+  tier: QualityTier;
+  maxDpr: number;
+  recommendedPoseModel: PoseModelVariant;
+  segmenterStride: number;
+  webcamIdealWidth: number;
+  webcamIdealHeight: number;
+}
+
+export interface PerformanceMetrics {
+  tier: QualityTier;
+  tierMode: QualityTierMode;
+  avgPoseInferenceMs: number;
+  maxDprApplied: number;
+  cachedCustomTextures: number;
+}
+
 export interface MerchantGarment {
   id: string;
   name: string;

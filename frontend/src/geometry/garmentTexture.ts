@@ -67,12 +67,13 @@ export function createGarmentTexture(spec: GarmentTemplateSpec): THREE.Texture {
       ctx.fillStyle = spec.baseColor;
       ctx.fillRect(0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
 
-      // Soft upper-chest highlight and collarbone/waist drape gradient
+      // Soft upper-chest highlight and collarbone/neck contact AO gradient
       const chestGrad = ctx.createLinearGradient(0, 0, 0, TEXTURE_SIZE);
-      chestGrad.addColorStop(0, 'rgba(0, 0, 0, 0.14)');
-      chestGrad.addColorStop(0.24, 'rgba(255, 255, 255, 0.05)');
-      chestGrad.addColorStop(0.62, 'rgba(0, 0, 0, 0.02)');
-      chestGrad.addColorStop(1, 'rgba(0, 0, 0, 0.16)');
+      chestGrad.addColorStop(0, 'rgba(0, 0, 0, 0.22)');
+      chestGrad.addColorStop(0.12, 'rgba(0, 0, 0, 0.08)');
+      chestGrad.addColorStop(0.28, 'rgba(255, 255, 255, 0.05)');
+      chestGrad.addColorStop(0.66, 'rgba(0, 0, 0, 0.03)');
+      chestGrad.addColorStop(1, 'rgba(0, 0, 0, 0.18)');
       ctx.fillStyle = chestGrad;
       ctx.fillRect(0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
 

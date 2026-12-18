@@ -106,6 +106,7 @@ export class WebcamService {
   public async start(
     videoElement: HTMLVideoElement,
     callbacks: WebcamCallbacks = {},
+    resolutionOverride?: { idealWidth: number; idealHeight: number },
   ): Promise<WebcamStartResult> {
     if (!this.isSupported()) {
       throw {
@@ -118,13 +119,16 @@ export class WebcamService {
     this.videoElement = videoElement;
     this.callbacks = callbacks;
 
+    const targetW = resolutionOverride?.idealWidth ?? this.config.idealWidth;
+    const targetH = resolutionOverride?.idealHeight ?? this.config.idealHeight;
+
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
-          width: { ideal: this.config.idealWidth },
-          height: { ideal: this.config.idealHeight },
+          width: { ideal: targetW },
+          height: { ideal: targetH },
           facingMode: this.config.facingMode,
         },
       });

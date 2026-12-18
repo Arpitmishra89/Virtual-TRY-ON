@@ -1,11 +1,12 @@
 import { Activity, Box, ChevronDown, ChevronUp, Grid3X3 } from 'lucide-react';
 import { useState } from 'react';
 import type { TelemetrySnapshot } from '../rendering/tryOnRenderer';
-import type { OneEuroFilterParams, PoseModelVariant } from '../types/ar';
+import type { OneEuroFilterParams, PoseModelVariant, QualityTierMode } from '../types/ar';
 
 interface DebugHudProps {
   telemetry: TelemetrySnapshot;
   poseModelVariant: PoseModelVariant;
+  qualityTierMode: QualityTierMode;
   showLandmarks: boolean;
   showCalibrationCube: boolean;
   garmentWireframe: boolean;
@@ -16,6 +17,7 @@ interface DebugHudProps {
   debugMaskPreview: boolean;
   filterParams: OneEuroFilterParams;
   onTogglePoseModel: () => void;
+  onQualityTierModeChange: (mode: QualityTierMode) => void;
   onToggleLandmarks: () => void;
   onToggleCalibrationCube: () => void;
   onToggleGarmentWireframe: () => void;
@@ -30,6 +32,7 @@ interface DebugHudProps {
 export function DebugHud({
   telemetry,
   poseModelVariant,
+  qualityTierMode,
   showLandmarks,
   showCalibrationCube,
   garmentWireframe,
@@ -40,6 +43,7 @@ export function DebugHud({
   debugMaskPreview,
   filterParams,
   onTogglePoseModel,
+  onQualityTierModeChange,
   onToggleLandmarks,
   onToggleCalibrationCube,
   onToggleGarmentWireframe,
@@ -50,8 +54,10 @@ export function DebugHud({
   onToggleDebugMaskPreview,
   onFilterParamsChange,
 }: DebugHudProps) {
-  const [collapsed, setCollapsed] = useState(false);
-  const { pose, garment, occlusion, segmentation } = telemetry;
+  const [collapsed, setCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth <= 640,
+  );
+  const { pose, garment, occlusion, segmentation, performance } = telemetry;
 
   const poseStatusLabel =
     pose.status === 'ready'
@@ -75,9 +81,27 @@ export function DebugHud({
             Shirt: {garment.anchored ? 'Anchored' : 'Waiting for shoulders'}
             {garment.hipFallbackActive ? ' (Hip Ratio Fallback)' : ''}
           </span>
+          <span className="hud-chip">
+            Tier: {performance.tier.toUpperCase()} ({performance.tierMode})
+          </span>
         </div>
 
         <div className="controls-group">
+          <label className="tier-select-wrap" title="Adaptive quality tier">
+            <span>Tier:</span>
+            <select
+              aria-label="Quality Tier"
+              className="btn btn-sm btn-secondary tier-select"
+              value={qualityTierMode}
+              onChange={(e) => onQualityTierModeChange(e.target.value as QualityTierMode)}
+            >
+              <option value="auto">Auto ({performance.tier})</option>
+              <option value="high">High</option>
+              <option value="balanced">Balanced</option>
+              <option value="low">Low</option>
+            </select>
+          </label>
+
           <button
             type="button"
             className="btn btn-sm btn-active"
@@ -188,7 +212,14 @@ export function DebugHud({
               </strong>
             </span>
             <span>
-              Inference: <strong>{pose.inferenceMs.toFixed(1)} ms</strong>
+              Inference: <strong>{pose.inferenceMs.toFixed(1)} ms</strong> (avg{' '}
+              <strong>{performance.avgPoseInferenceMs.toFixed(1)} ms</strong>)
+            </span>
+            <span>
+              Max DPR: <strong>{performance.maxDprApplied.toFixed(2)}</strong>
+            </span>
+            <span>
+              Cached Textures: <strong>{performance.cachedCustomTextures}</strong>
             </span>
             <span>
               Delegate: <strong>{pose.delegate ?? '—'}</strong>

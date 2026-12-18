@@ -620,20 +620,28 @@ export function buildProceduralGarment(templateId: GarmentTemplateId): Procedura
 
   const fabricTexture = createGarmentTexture(spec);
   const fabricNormalMap = createFabricNormalMap();
-  const fabricMaterial = new THREE.MeshStandardMaterial({
+  const baseSheenColor = new THREE.Color(spec.baseColor).lerp(new THREE.Color('#ffffff'), 0.55);
+  const fabricMaterial = new THREE.MeshPhysicalMaterial({
     map: fabricTexture,
     normalMap: fabricNormalMap,
     normalScale: new THREE.Vector2(0.42, 0.42),
     roughness: spec.roughness,
     metalness: spec.metalness,
+    sheen: 0.58,
+    sheenRoughness: 0.72,
+    sheenColor: baseSheenColor,
     side: THREE.DoubleSide,
   });
   fabricMaterial.userData.defaultMap = fabricTexture;
+  fabricMaterial.userData.defaultSheenColor = baseSheenColor.clone();
 
-  const trimMaterial = new THREE.MeshStandardMaterial({
+  const trimMaterial = new THREE.MeshPhysicalMaterial({
     color: spec.trimColor,
     roughness: Math.min(0.95, spec.roughness + 0.05),
     metalness: spec.metalness,
+    sheen: 0.45,
+    sheenRoughness: 0.78,
+    sheenColor: new THREE.Color(spec.trimColor).lerp(new THREE.Color('#ffffff'), 0.5),
     side: THREE.DoubleSide,
   });
   trimMaterial.userData.defaultTrimColor = spec.trimColor;
@@ -686,6 +694,14 @@ export function applyGarmentMaterialTexture(
     if (fabricMat instanceof THREE.MeshStandardMaterial) {
       const defaultMap = fabricMat.userData.defaultMap as THREE.Texture | undefined;
       fabricMat.map = customTexture ?? defaultMap ?? null;
+      if (fabricMat instanceof THREE.MeshPhysicalMaterial) {
+        const defaultSheen = fabricMat.userData.defaultSheenColor as THREE.Color | undefined;
+        if (customTexture && trimColorHex) {
+          fabricMat.sheenColor.set(trimColorHex).lerp(new THREE.Color('#ffffff'), 0.55);
+        } else if (defaultSheen) {
+          fabricMat.sheenColor.copy(defaultSheen);
+        }
+      }
       fabricMat.needsUpdate = true;
     }
     const trimMat = mats[1];

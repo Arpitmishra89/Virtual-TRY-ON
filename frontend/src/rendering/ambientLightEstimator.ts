@@ -9,6 +9,8 @@ export interface AmbientLightEstimate {
   tintR: number;
   tintG: number;
   tintB: number;
+  lightDirX: number;
+  lightDirY: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -19,46 +21,96 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+const DEFAULT_ESTIMATE: AmbientLightEstimate = {
+  luminance: 0.5,
+  intensityScale: 1,
+  environmentIntensity: 0.55,
+  tintR: 1,
+  tintG: 1,
+  tintB: 1,
+  lightDirX: 1.5,
+  lightDirY: 3.2,
+};
+
 /**
- * Pure computation mapping sampled RGBA chest-region pixels into subtle
- * exposure and room color-temperature multipliers for Three.js PBR lighting.
+ * Pure computation mapping sampled RGBA pixels into exposure, color-temperature,
+ * and key-light quadrant direction (X, Y) multipliers for Three.js PBR lighting.
  */
-export function computeAmbientLightEstimate(pixels: Uint8ClampedArray): AmbientLightEstimate {
+export function computeAmbientLightEstimate(
+  pixels: Uint8ClampedArray,
+  gridSize = SAMPLE_SIZE,
+): AmbientLightEstimate {
   const count = Math.floor(pixels.length / 4);
   if (count <= 0) {
-    return {
-      luminance: 0.5,
-      intensityScale: 1,
-      environmentIntensity: 0.55,
-      tintR: 1,
-      tintG: 1,
-      tintB: 1,
-    };
+    return { ...DEFAULT_ESTIMATE };
   }
 
   let sumR = 0;
   let sumG = 0;
   let sumB = 0;
+  let leftLumSum = 0;
+  let rightLumSum = 0;
+  let topLumSum = 0;
+  let bottomLumSum = 0;
+  let leftCount = 0;
+  let rightCount = 0;
+  let topCount = 0;
+  let bottomCount = 0;
+
+  const isSquareGrid = gridSize > 1 && count >= gridSize * gridSize;
+  const cols = isSquareGrid ? gridSize : count;
+  const rows = isSquareGrid ? gridSize : 1;
+
   for (let i = 0; i < count; i += 1) {
     const base = i * 4;
-    sumR += pixels[base];
-    sumG += pixels[base + 1];
-    sumB += pixels[base + 2];
+    const r = pixels[base] / 255;
+    const g = pixels[base + 1] / 255;
+    const b = pixels[base + 2] / 255;
+    sumR += r;
+    sumG += g;
+    sumB += b;
+
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+
+    if (col < cols * 0.5) {
+      leftLumSum += lum;
+      leftCount += 1;
+    } else {
+      rightLumSum += lum;
+      rightCount += 1;
+    }
+
+    if (rows === 1 || row < rows * 0.5) {
+      topLumSum += lum;
+      topCount += 1;
+    } else {
+      bottomLumSum += lum;
+      bottomCount += 1;
+    }
   }
 
-  const avgR = sumR / (count * 255);
-  const avgG = sumG / (count * 255);
-  const avgB = sumB / (count * 255);
+  const avgR = sumR / count;
+  const avgG = sumG / count;
+  const avgB = sumB / count;
 
   const luminance = clamp(0.2126 * avgR + 0.7152 * avgG + 0.0722 * avgB, 0.04, 0.96);
   const intensityScale = clamp(0.62 + luminance * 0.72, 0.62, 1.26);
-  const environmentIntensity = clamp(0.35 + luminance * 0.45, 0.35, 0.75);
+  const environmentIntensity = clamp(0.38 + luminance * 0.44, 0.38, 0.78);
 
-  // Subtle room white-balance shift normalized by average channel strength so colored clothes don't overpower white garments
   const meanRgb = Math.max(0.08, (avgR + avgG + avgB) / 3);
   const tintR = lerp(1, clamp(avgR / meanRgb, 0.85, 1.12), 0.35);
   const tintG = lerp(1, clamp(avgG / meanRgb, 0.88, 1.08), 0.35);
   const tintB = lerp(1, clamp(avgB / meanRgb, 0.85, 1.12), 0.35);
+
+  const leftAvg = leftCount > 0 ? leftLumSum / leftCount : luminance;
+  const rightAvg = rightCount > 0 ? rightLumSum / rightCount : luminance;
+  const topAvg = topCount > 0 ? topLumSum / topCount : luminance;
+  const bottomAvg = bottomCount > 0 ? bottomLumSum / bottomCount : luminance;
+
+  const lightDirX = clamp((rightAvg - leftAvg) * 10.0, -3.2, 3.2);
+  const lightDirY = clamp(2.6 + (topAvg - bottomAvg) * 4.5, 1.2, 4.4);
 
   return {
     luminance,
@@ -67,26 +119,21 @@ export function computeAmbientLightEstimate(pixels: Uint8ClampedArray): AmbientL
     tintR,
     tintG,
     tintB,
+    lightDirX,
+    lightDirY,
   };
 }
 
 /**
- * Throttled (~2 Hz) webcam ambient brightness and color temperature estimator.
- * Reuses a tiny 16x16 offscreen canvas so zero allocations occur per render frame.
+ * Throttled (~2 Hz) webcam ambient brightness, key-light quadrant, and white-balance estimator.
+ * Reuses a single 16x16 offscreen canvas so zero allocations occur per render frame.
  */
 export class AmbientLightEstimator {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private lastSampleMs = -Infinity;
   private initialized = false;
-  private current: AmbientLightEstimate = {
-    luminance: 0.5,
-    intensityScale: 1,
-    environmentIntensity: 0.55,
-    tintR: 1,
-    tintG: 1,
-    tintB: 1,
-  };
+  private current: AmbientLightEstimate = { ...DEFAULT_ESTIMATE };
 
   constructor() {
     if (typeof document !== 'undefined') {
@@ -114,14 +161,13 @@ export class AmbientLightEstimator {
     this.lastSampleMs = nowMs;
 
     try {
-      // Sample mid-frame chest zone (ignoring ceiling lights & strong windows at frame edges)
-      const sx = video.videoWidth * 0.25;
-      const sy = video.videoHeight * 0.3;
-      const sw = video.videoWidth * 0.5;
-      const sh = video.videoHeight * 0.55;
+      const sx = video.videoWidth * 0.14;
+      const sy = video.videoHeight * 0.12;
+      const sw = video.videoWidth * 0.72;
+      const sh = video.videoHeight * 0.7;
       this.ctx.drawImage(video, sx, sy, sw, sh, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
       const imageData = this.ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-      const next = computeAmbientLightEstimate(imageData.data);
+      const next = computeAmbientLightEstimate(imageData.data, SAMPLE_SIZE);
 
       if (!this.initialized) {
         this.current = next;
@@ -138,6 +184,8 @@ export class AmbientLightEstimator {
           tintR: lerp(this.current.tintR, next.tintR, SMOOTH_ALPHA),
           tintG: lerp(this.current.tintG, next.tintG, SMOOTH_ALPHA),
           tintB: lerp(this.current.tintB, next.tintB, SMOOTH_ALPHA),
+          lightDirX: lerp(this.current.lightDirX, next.lightDirX, SMOOTH_ALPHA),
+          lightDirY: lerp(this.current.lightDirY, next.lightDirY, SMOOTH_ALPHA),
         };
       }
     } catch {
@@ -150,14 +198,7 @@ export class AmbientLightEstimator {
   public reset(): void {
     this.lastSampleMs = -Infinity;
     this.initialized = false;
-    this.current = {
-      luminance: 0.5,
-      intensityScale: 1,
-      environmentIntensity: 0.55,
-      tintR: 1,
-      tintG: 1,
-      tintB: 1,
-    };
+    this.current = { ...DEFAULT_ESTIMATE };
   }
 
   public dispose(): void {
@@ -165,4 +206,3 @@ export class AmbientLightEstimator {
     this.canvas = null;
   }
 }
-

@@ -17,9 +17,11 @@ const COMPOSITOR_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uMask1;
   uniform sampler2D uMask2;
   uniform vec2 uMaskTexelSize;
+  uniform vec2 uGarmentTexelSize;
   uniform float uMirror;
   uniform float uMaskStrength;
   uniform float uDebugMask;
+  uniform float uTime;
 
   varying vec2 vUv;
 
@@ -34,6 +36,12 @@ const COMPOSITOR_FRAGMENT_SHADER = /* glsl */ `
     return c / 6.0;
   }
 
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
   vec3 acesFilmicToneMapping(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -44,16 +52,32 @@ const COMPOSITOR_FRAGMENT_SHADER = /* glsl */ `
   }
 
   vec3 linearToSrgb(vec3 c) {
-    return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+    return pow(max(c, vec3(1e-5)), vec3(1.0 / 2.2));
   }
 
   void main() {
     vec4 garment = texture2D(uGarmentTex, vUv);
 
+    // Gentle 1.25px outer silhouette feathering so 3D edges blend into compressed webcam video
+    vec2 gDx = vec2(uGarmentTexelSize.x * 1.25, 0.0);
+    vec2 gDy = vec2(0.0, uGarmentTexelSize.y * 1.25);
+    float neighborAlpha =
+      texture2D(uGarmentTex, vUv + gDx).a +
+      texture2D(uGarmentTex, vUv - gDx).a +
+      texture2D(uGarmentTex, vUv + gDy).a +
+      texture2D(uGarmentTex, vUv - gDy).a;
+    float edgeCoverage = (garment.a * 2.0 + neighborAlpha) / 6.0;
+    float softSilhouette = garment.a * smoothstep(0.08, 0.85, edgeCoverage);
+
     // Match renderer ACES Filmic + sRGB output encoding for offscreen WebGLRenderTarget pixels
-    float safeAlpha = max(garment.a, 1e-4);
-    vec3 straightRgb = garment.rgb / safeAlpha;
-    vec3 mappedRgb = linearToSrgb(acesFilmicToneMapping(straightRgb * 1.05));
+    vec3 mappedRgb = vec3(0.0);
+    if (garment.a > 0.001) {
+      vec3 straightRgb = garment.rgb / garment.a;
+      mappedRgb = linearToSrgb(acesFilmicToneMapping(straightRgb * 1.05));
+      // Subtle webcam sensor grain so smooth 3D fabric shading matches video noise floor
+      float grain = (hash12(vUv * 640.0 + vec2(uTime * 23.0, uTime * 11.0)) - 0.5) * 0.022;
+      mappedRgb = clamp(mappedRgb + vec3(grain), 0.0, 1.0);
+    }
 
     // MediaPipe mask buffers have top-left origin; flip Y and apply mirror X consistently.
     vec2 maskUv = vec2(uMirror > 0.5 ? 1.0 - vUv.x : vUv.x, 1.0 - vUv.y);
@@ -67,7 +91,7 @@ const COMPOSITOR_FRAGMENT_SHADER = /* glsl */ `
     float fgSmooth = 1.0 / (1.0 + exp(-12.0 * (fgConf - 0.5)));
     float keepFactor = clamp(1.0 - fgSmooth * uMaskStrength, 0.0, 1.0);
 
-    float outAlpha = garment.a * keepFactor;
+    float outAlpha = softSilhouette * keepFactor;
     vec4 outColor = vec4(mappedRgb * outAlpha, outAlpha);
 
     if (uDebugMask > 0.5) {
@@ -150,9 +174,11 @@ export class ForegroundCompositor {
         uMask1: { value: this.maskTextures[1] },
         uMask2: { value: this.maskTextures[2] },
         uMaskTexelSize: { value: new THREE.Vector2(1 / maskSize, 1 / maskSize) },
+        uGarmentTexelSize: { value: new THREE.Vector2(1 / Math.max(1, width), 1 / Math.max(1, height)) },
         uMirror: { value: 1.0 },
         uMaskStrength: { value: 0.0 },
         uDebugMask: { value: 0.0 },
+        uTime: { value: 0.0 },
       },
       transparent: true,
       depthTest: false,
@@ -178,6 +204,7 @@ export class ForegroundCompositor {
     if (this.renderTarget.width !== safeW || this.renderTarget.height !== safeH) {
       this.renderTarget.setSize(safeW, safeH);
     }
+    this.material.uniforms.uGarmentTexelSize.value.set(1 / safeW, 1 / safeH);
   }
 
   public pushMaskFrame(rgbaData: Uint8Array, width: number, height: number): void {
@@ -226,6 +253,7 @@ export class ForegroundCompositor {
       mirrored: boolean;
       maskEnabled: boolean;
       debugMask: boolean;
+      timeSec?: number;
     },
   ): void {
     if (this.disposed) {
@@ -235,6 +263,7 @@ export class ForegroundCompositor {
     this.material.uniforms.uMirror.value = options.mirrored ? 1.0 : 0.0;
     this.material.uniforms.uMaskStrength.value = options.maskEnabled && this.hasMaskData ? 1.0 : 0.0;
     this.material.uniforms.uDebugMask.value = options.debugMask && this.hasMaskData ? 1.0 : 0.0;
+    this.material.uniforms.uTime.value = (options.timeSec ?? 0) % 60;
 
     renderer.setRenderTarget(null);
     renderer.render(this.scene, this.camera);

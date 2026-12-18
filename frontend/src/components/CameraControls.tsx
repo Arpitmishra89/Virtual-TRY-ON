@@ -1,4 +1,4 @@
-import { Camera, CameraOff, FlipHorizontal2 } from 'lucide-react';
+import { Camera, CameraOff, Download, FlipHorizontal2 } from 'lucide-react';
 import type { CameraResolution, CameraStatus } from '../types/ar';
 
 interface CameraControlsProps {
@@ -9,6 +9,7 @@ interface CameraControlsProps {
   onStart: () => void;
   onStop: () => void;
   onToggleMirror: () => void;
+  onCaptureSnapshot: () => void;
 }
 
 export function CameraControls({
@@ -19,6 +20,7 @@ export function CameraControls({
   onStart,
   onStop,
   onToggleMirror,
+  onCaptureSnapshot,
 }: CameraControlsProps) {
   const isActive = status === 'active';
   const isRequesting = status === 'requesting';
@@ -60,6 +62,17 @@ export function CameraControls({
         >
           <FlipHorizontal2 size={16} aria-hidden="true" />
           Mirror: {mirrored ? 'On' : 'Off'}
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={onCaptureSnapshot}
+          disabled={!isActive}
+          title="Save a local PNG snapshot from your browser (nothing is uploaded)"
+        >
+          <Download size={16} aria-hidden="true" />
+          Snap Look
         </button>
       </div>
 

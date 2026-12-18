@@ -12,16 +12,20 @@ import { createTrackedKeypointsBuffer } from './tracking/landmarkMapper';
 import { DEFAULT_ONE_EURO_PARAMS } from './tracking/oneEuroFilter';
 import type {
   CameraState,
+  FitSize,
   GarmentTemplateId,
   MerchantGarment,
   OneEuroFilterParams,
   PoseError,
   PoseModelVariant,
   PoseStatus,
+  QualityProfile,
+  QualityTierMode,
   SegmenterStatus,
 } from './types/ar';
 import { PoseService } from './vision/poseService';
 import { SegmenterService } from './vision/segmenterService';
+import { detectInitialTier, TIER_PROFILES } from './vision/tierManager';
 
 const INITIAL_CAMERA_STATE: CameraState = {
   status: 'idle',
@@ -73,6 +77,13 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     inferenceMs: 0,
     iosSafeguardActive: false,
   },
+  performance: {
+    tier: 'high',
+    tierMode: 'auto',
+    avgPoseInferenceMs: 0,
+    maxDprApplied: 1.5,
+    cachedCustomTextures: 0,
+  },
 };
 
 export function App() {
@@ -80,6 +91,7 @@ export function App() {
   const webcamRef = useRef<WebcamService | null>(null);
   const poseServiceRef = useRef<PoseService | null>(null);
   const segmenterServiceRef = useRef<SegmenterService | null>(null);
+  const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
 
   const [cameraState, setCameraState] = useState<CameraState>(INITIAL_CAMERA_STATE);
   const [poseService, setPoseService] = useState<PoseService | null>(null);
@@ -98,6 +110,7 @@ export function App() {
   const [backendOnline, setBackendOnline] = useState(false);
   const [uploadDrawerOpen, setUploadDrawerOpen] = useState(false);
   const [showGarment, setShowGarment] = useState(true);
+  const [fitSize, setFitSize] = useState<FitSize>('regular');
   const [garmentWireframe, setGarmentWireframe] = useState(false);
   const [showRigSkeleton, setShowRigSkeleton] = useState(false);
   const [enableOcclusion, setEnableOcclusion] = useState(true);
@@ -106,6 +119,7 @@ export function App() {
   const [debugMaskPreview, setDebugMaskPreview] = useState(false);
   const [showLandmarks, setShowLandmarks] = useState(false);
   const [showCalibrationCube, setShowCalibrationCube] = useState(false);
+  const [qualityTierMode, setQualityTierMode] = useState<QualityTierMode>('auto');
   const [filterParams, setFilterParams] = useState<OneEuroFilterParams>(DEFAULT_ONE_EURO_PARAMS);
   const [contextLost, setContextLost] = useState(false);
 
@@ -133,10 +147,16 @@ export function App() {
         return;
       }
       setSegmenterStatus('error');
+      const segDetails =
+        typeof err === 'object' && err !== null && 'details' in err && typeof (err as PoseError).details === 'string'
+          ? (err as PoseError).details
+          : err instanceof Error
+            ? err.message
+            : undefined;
       setPoseError({
         code: 'MODEL_LOAD_FAILED',
         message: 'ImageSegmenter could not initialize; depth-proxy occlusion remains active.',
-        details: err instanceof Error ? err.message : String(err),
+        details: segDetails,
       });
     }
   }, []);
@@ -204,10 +224,16 @@ export function App() {
         return;
       }
       setPoseStatus('error');
+      const switchDetails =
+        typeof err === 'object' && err !== null && 'details' in err && typeof (err as PoseError).details === 'string'
+          ? (err as PoseError).details
+          : err instanceof Error
+            ? err.message
+            : undefined;
       setPoseError({
         code: 'MODEL_LOAD_FAILED',
         message: `Failed to switch PoseLandmarker to ${nextVariant.toUpperCase()} model.`,
-        details: err instanceof Error ? err.message : String(err),
+        details: switchDetails,
       });
     }
   }, [poseModelVariant, poseStatus]);
@@ -220,6 +246,31 @@ export function App() {
       resolution: null,
       deviceLabel: null,
     }));
+  }, []);
+
+  const handleQualityTierChange = useCallback((profile: QualityProfile) => {
+    const activePose = poseServiceRef.current;
+    if (
+      activePose &&
+      !activePose.isDisposed() &&
+      profile.recommendedPoseModel !== activePose.getModelVariant()
+    ) {
+      setPoseModelVariant(profile.recommendedPoseModel);
+      setPoseStatus('initializing');
+      void activePose
+        .setModelVariant(profile.recommendedPoseModel)
+        .then(() => {
+          if (!activePose.isDisposed()) {
+            setPoseStatus('ready');
+          }
+        })
+        .catch(() => {
+          // Retain current ready/idle pose status if adaptive switch cannot complete
+          if (!activePose.isDisposed() && activePose.isReady()) {
+            setPoseStatus('ready');
+          }
+        });
+    }
   }, []);
 
   const handleStartCamera = useCallback(async () => {
@@ -237,21 +288,31 @@ export function App() {
 
     void ensurePoseInitialized();
 
+    const effectiveTier = qualityTierMode === 'auto' ? detectInitialTier() : qualityTierMode;
+    const targetRes = TIER_PROFILES[effectiveTier];
+
     try {
-      const result = await webcam.start(videoEl, {
-        onMetadataLoaded: (resolution) => {
-          setCameraState((prev) => ({ ...prev, resolution }));
+      const result = await webcam.start(
+        videoEl,
+        {
+          onMetadataLoaded: (resolution) => {
+            setCameraState((prev) => ({ ...prev, resolution }));
+          },
+          onDisconnected: (disconnectError) => {
+            setCameraState((prev) => ({
+              ...prev,
+              status: 'error',
+              resolution: null,
+              deviceLabel: null,
+              error: disconnectError,
+            }));
+          },
         },
-        onDisconnected: (disconnectError) => {
-          setCameraState((prev) => ({
-            ...prev,
-            status: 'error',
-            resolution: null,
-            deviceLabel: null,
-            error: disconnectError,
-          }));
+        {
+          idealWidth: targetRes.webcamIdealWidth,
+          idealHeight: targetRes.webcamIdealHeight,
         },
-      });
+      );
 
       setCameraState((prev) => ({
         ...prev,
@@ -274,11 +335,26 @@ export function App() {
         error: cameraError,
       }));
     }
-  }, [ensurePoseInitialized]);
+  }, [ensurePoseInitialized, qualityTierMode]);
 
   const handleToggleMirror = useCallback(() => {
     setCameraState((prev) => ({ ...prev, mirrored: !prev.mirrored }));
   }, []);
+
+  const handleRegisterSnapshotCapture = useCallback((fn: (() => string | null) | null) => {
+    snapshotCaptureRef.current = fn;
+  }, []);
+
+  const handleCaptureSnapshot = useCallback(() => {
+    const dataUrl = snapshotCaptureRef.current?.();
+    if (!dataUrl) {
+      return;
+    }
+    const anchor = document.createElement('a');
+    anchor.href = dataUrl;
+    anchor.download = `tryon-${templateId}-${Date.now()}.png`;
+    anchor.click();
+  }, [templateId]);
 
   const handlePoseError = useCallback((err: PoseError) => {
     setPoseStatus('error');
@@ -389,7 +465,7 @@ export function App() {
     <main className="app-shell">
       <header className="app-header">
         <div className="brand-group">
-          <span className="brand-badge">Phase 5 · Live AR + Merchant UV</span>
+          <span className="brand-badge">Phase 6 · Optimized Live AR</span>
           <h1 className="app-title">Live AR Virtual Try-On</h1>
         </div>
 
@@ -440,12 +516,16 @@ export function App() {
         customTextureUrl={selectedMerchantGarment?.texture_url ?? null}
         customDominantColor={selectedMerchantGarment?.dominant_color ?? null}
         poseLocked={telemetry.garment.anchored}
+        fitSize={fitSize}
+        qualityTierMode={qualityTierMode}
         filterParams={filterParams}
         resolution={cameraState.resolution}
         onTelemetry={setTelemetry}
         onPoseError={handlePoseError}
         onSegmenterError={handleSegmenterError}
         onContextLostChange={setContextLost}
+        onQualityTierChange={handleQualityTierChange}
+        onRegisterSnapshotCapture={handleRegisterSnapshotCapture}
       />
 
       <TemplateSelector
@@ -455,11 +535,13 @@ export function App() {
         backendOnline={backendOnline}
         uploadDrawerOpen={uploadDrawerOpen}
         showGarment={showGarment}
+        fitSize={fitSize}
         onSelectTemplate={handleSelectBuiltInTemplate}
         onSelectMerchantGarment={handleSelectMerchantGarment}
         onDeleteMerchantGarment={(id) => void handleDeleteMerchantGarment(id)}
         onToggleUploadDrawer={() => setUploadDrawerOpen((prev) => !prev)}
         onToggleGarment={() => setShowGarment((prev) => !prev)}
+        onFitSizeChange={setFitSize}
       />
 
       <MerchantUploadDrawer
@@ -473,6 +555,7 @@ export function App() {
       <DebugHud
         telemetry={telemetry}
         poseModelVariant={poseModelVariant}
+        qualityTierMode={qualityTierMode}
         showLandmarks={showLandmarks}
         showCalibrationCube={showCalibrationCube}
         garmentWireframe={garmentWireframe}
@@ -483,6 +566,7 @@ export function App() {
         debugMaskPreview={debugMaskPreview}
         filterParams={filterParams}
         onTogglePoseModel={() => void handleTogglePoseModel()}
+        onQualityTierModeChange={setQualityTierMode}
         onToggleLandmarks={() => setShowLandmarks((prev) => !prev)}
         onToggleCalibrationCube={() => setShowCalibrationCube((prev) => !prev)}
         onToggleGarmentWireframe={() => setGarmentWireframe((prev) => !prev)}
@@ -502,6 +586,7 @@ export function App() {
         onStart={handleStartCamera}
         onStop={handleStopCamera}
         onToggleMirror={handleToggleMirror}
+        onCaptureSnapshot={handleCaptureSnapshot}
       />
     </main>
   );

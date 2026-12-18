@@ -193,5 +193,55 @@ describe('updateGarmentRigFromLandmarks', () => {
 
     disposeGarmentGroup(built.group);
   });
+
+  it('drives 3D forward sleeve swing (+Z) and chest forward pitch from worldLandmarks', () => {
+    const built = buildProceduralGarment('longsleeve');
+    const landmarks = createMappedLandmarkBuffer(33);
+    const placement = createGarmentPlacementResult();
+    const rigState = createRigSolverState();
+
+    setPoint(landmarks, TRACKED_LANDMARK_INDICES.LEFT_SHOULDER, -0.5, 0.3);
+    setPoint(landmarks, TRACKED_LANDMARK_INDICES.RIGHT_SHOULDER, 0.5, 0.3);
+    setPoint(landmarks, TRACKED_LANDMARK_INDICES.LEFT_HIP, -0.4, -0.9);
+    setPoint(landmarks, TRACKED_LANDMARK_INDICES.RIGHT_HIP, 0.4, -0.9);
+    setPoint(landmarks, TRACKED_LANDMARK_INDICES.RIGHT_ELBOW, 0.85, 0.15);
+    setPoint(landmarks, TRACKED_LANDMARK_INDICES.RIGHT_WRIST, 0.9, 0.1);
+
+    const worldLandmarks = Array.from({ length: 33 }, () => ({
+      x: 0,
+      y: 0,
+      z: 0,
+      visibility: 0.95,
+    }));
+    // Lean shoulders forward (-Z relative to hips) and reach right arm forward toward camera (-Z)
+    worldLandmarks[TRACKED_LANDMARK_INDICES.LEFT_SHOULDER] = { x: -0.2, y: -0.2, z: -0.08, visibility: 0.95 };
+    worldLandmarks[TRACKED_LANDMARK_INDICES.RIGHT_SHOULDER] = { x: 0.2, y: -0.2, z: -0.08, visibility: 0.95 };
+    worldLandmarks[TRACKED_LANDMARK_INDICES.LEFT_HIP] = { x: -0.15, y: 0.3, z: 0.04, visibility: 0.95 };
+    worldLandmarks[TRACKED_LANDMARK_INDICES.RIGHT_HIP] = { x: 0.15, y: 0.3, z: 0.04, visibility: 0.95 };
+    worldLandmarks[TRACKED_LANDMARK_INDICES.RIGHT_ELBOW] = { x: 0.35, y: -0.05, z: -0.28, visibility: 0.95 };
+    worldLandmarks[TRACKED_LANDMARK_INDICES.RIGHT_WRIST] = { x: 0.38, y: -0.02, z: -0.52, visibility: 0.95 };
+
+    computeGarmentPlacement(landmarks, built.spec, placement, undefined, {
+      mirrored: true,
+      worldLandmarks,
+    });
+    for (let i = 0; i < 6; i += 1) {
+      updateGarmentRigFromLandmarks(landmarks, placement, built.spec, built.bones, rigState, worldLandmarks);
+    }
+
+    built.group.updateMatrixWorld(true);
+
+    // Chest leans forward (+X rotation)
+    expect(built.bones.Chest.rotation.x).toBeGreaterThan(0.05);
+
+    // Screen-right sleeve swings forward toward +Z
+    const shoulderWorld = new THREE.Vector3();
+    const cuffWorld = new THREE.Vector3(0.4, 0, 0);
+    built.bones.RightUpperArm.getWorldPosition(shoulderWorld);
+    built.bones.RightForearm.localToWorld(cuffWorld);
+    expect(cuffWorld.z).toBeGreaterThan(shoulderWorld.z + 0.1);
+
+    disposeGarmentGroup(built.group);
+  });
 });
 

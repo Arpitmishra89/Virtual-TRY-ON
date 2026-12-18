@@ -1,6 +1,6 @@
 import type { GarmentBoneMap } from '../geometry/garmentBuilder';
 import type { GarmentTemplateSpec } from '../geometry/garmentTemplates';
-import type { MappedLandmark } from '../types/ar';
+import type { MappedLandmark, NormalizedLandmarkPoint } from '../types/ar';
 import { TRACKED_LANDMARK_INDICES } from '../vision/config';
 import type { GarmentPlacementResult } from './garmentPlacement';
 
@@ -9,6 +9,8 @@ const LIMB_FORESHORTEN_RATIO = 0.16;
 const HOLD_MISSING_FRAMES = 6;
 const DECAY_ALPHA = 0.14;
 const ANGLE_SMOOTH_ALPHA = 0.35;
+const FORWARD_SMOOTH_ALPHA = 0.28;
+const CHEST_PITCH_ALPHA = 0.22;
 
 const LEFT_UPPER_MIN_RAD = -1.45;
 const LEFT_UPPER_MAX_RAD = 1.85;
@@ -16,11 +18,16 @@ const RIGHT_UPPER_MIN_RAD = -1.85;
 const RIGHT_UPPER_MAX_RAD = 1.45;
 const CLAVICLE_MAX_RAD = 0.22;
 const FOREARM_MAX_BEND_RAD = 1.45;
+const ARM_FORWARD_MIN_RAD = -0.5;
+const ARM_FORWARD_MAX_RAD = 0.92;
+const CHEST_PITCH_MAX_RAD = 0.22;
 
 export interface ArmRigState {
   initialized: boolean;
   upperAngle: number;
   forearmBend: number;
+  forwardYaw: number;
+  forearmYaw: number;
   missingElbowFrames: number;
   missingWristFrames: number;
 }
@@ -28,6 +35,7 @@ export interface ArmRigState {
 export interface RigSolverState {
   left: ArmRigState;
   right: ArmRigState;
+  chestPitchX: number;
 }
 
 function createArmRigState(): ArmRigState {
@@ -35,6 +43,8 @@ function createArmRigState(): ArmRigState {
     initialized: false,
     upperAngle: 0,
     forearmBend: 0,
+    forwardYaw: 0,
+    forearmYaw: 0,
     missingElbowFrames: 0,
     missingWristFrames: 0,
   };
@@ -44,6 +54,7 @@ export function createRigSolverState(): RigSolverState {
   return {
     left: createArmRigState(),
     right: createArmRigState(),
+    chestPitchX: 0,
   };
 }
 
@@ -51,14 +62,20 @@ export function resetRigSolverState(state: RigSolverState): void {
   state.left.initialized = false;
   state.left.upperAngle = 0;
   state.left.forearmBend = 0;
+  state.left.forwardYaw = 0;
+  state.left.forearmYaw = 0;
   state.left.missingElbowFrames = 0;
   state.left.missingWristFrames = 0;
 
   state.right.initialized = false;
   state.right.upperAngle = 0;
   state.right.forearmBend = 0;
+  state.right.forwardYaw = 0;
+  state.right.forearmYaw = 0;
   state.right.missingElbowFrames = 0;
   state.right.missingWristFrames = 0;
+
+  state.chestPitchX = 0;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -105,6 +122,34 @@ export interface ArmChainLandmarks {
   shoulder: MappedLandmark;
   elbow: MappedLandmark;
   wrist: MappedLandmark;
+  worldShoulder?: NormalizedLandmarkPoint;
+  worldElbow?: NormalizedLandmarkPoint;
+  worldWrist?: NormalizedLandmarkPoint;
+}
+
+function computeForwardReachAngle(
+  start: NormalizedLandmarkPoint | undefined,
+  end: NormalizedLandmarkPoint | undefined,
+): number | null {
+  if (
+    !start ||
+    !end ||
+    !Number.isFinite(start.x) ||
+    !Number.isFinite(start.y) ||
+    !Number.isFinite(start.z) ||
+    !Number.isFinite(end.x) ||
+    !Number.isFinite(end.y) ||
+    !Number.isFinite(end.z)
+  ) {
+    return null;
+  }
+  const len3d = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+  if (len3d < 0.08) {
+    return null;
+  }
+  // In MediaPipe worldLandmarks, -Z points toward the camera.
+  const forwardDz = -(end.z - start.z);
+  return Math.asin(clamp(forwardDz / len3d, -0.78, 0.85));
 }
 
 function solveArmBones(
@@ -119,8 +164,8 @@ function solveArmBones(
   invCosYaw: number,
   armState: ArmRigState,
   shoulderBone: { rotation: { z: number } },
-  upperArmBone: { rotation: { z: number } },
-  forearmBone: { rotation: { z: number } },
+  upperArmBone: { rotation: { y: number; z: number; order: string } },
+  forearmBone: { rotation: { y: number; z: number; order: string } },
 ): void {
   const restUpperAngle = side === 'left' ? spec.sleeveAngleRad : -spec.sleeveAngleRad;
   const minUpper = side === 'left' ? LEFT_UPPER_MIN_RAD : RIGHT_UPPER_MIN_RAD;
@@ -176,7 +221,22 @@ function solveArmBones(
   // while preserving total arm orientation (shoulderRot + upperArmRot === targetUpperAngle)
   const shoulderRot = clamp(targetUpperAngle * 0.25, -CLAVICLE_MAX_RAD, CLAVICLE_MAX_RAD);
   shoulderBone.rotation.z = shoulderRot;
+  upperArmBone.rotation.order = 'YZX';
   upperArmBone.rotation.z = targetUpperAngle - shoulderRot;
+
+  // Apply 3D forward/back sleeve swing around Y from metric worldLandmarks (-Z = toward camera).
+  // Left arm (-X) swings toward +Z with +Y rotation; Right arm (+X) swings toward +Z with -Y rotation.
+  const forwardSign = side === 'left' ? 1 : -1;
+  const rawUpperForward = hasValidUpper
+    ? computeForwardReachAngle(arm.worldShoulder, arm.worldElbow)
+    : null;
+  if (rawUpperForward !== null) {
+    const clampedForward = clamp(rawUpperForward, ARM_FORWARD_MIN_RAD, ARM_FORWARD_MAX_RAD);
+    armState.forwardYaw = lerp(armState.forwardYaw, clampedForward, FORWARD_SMOOTH_ALPHA);
+  } else {
+    armState.forwardYaw = lerp(armState.forwardYaw, 0, DECAY_ALPHA);
+  }
+  upperArmBone.rotation.y = armState.forwardYaw * forwardSign;
 
   const foreWorldDx = arm.wrist.x - arm.elbow.x;
   const foreWorldDy = arm.wrist.y - arm.elbow.y;
@@ -189,10 +249,14 @@ function solveArmBones(
       forearmBone.rotation.z = armState.forearmBend;
     } else if (armState.initialized) {
       armState.forearmBend = lerp(armState.forearmBend, 0, DECAY_ALPHA);
+      armState.forearmYaw = lerp(armState.forearmYaw, 0, DECAY_ALPHA);
       forearmBone.rotation.z = armState.forearmBend;
+      forearmBone.rotation.y = armState.forearmYaw * forwardSign;
     } else {
       armState.forearmBend = 0;
+      armState.forearmYaw = 0;
       forearmBone.rotation.z = 0;
+      forearmBone.rotation.y = 0;
     }
     return;
   }
@@ -216,7 +280,17 @@ function solveArmBones(
   const relativeBend = wrapAngleRad(foreAngle - targetUpperAngle);
   const clampedBend = clamp(relativeBend, -FOREARM_MAX_BEND_RAD, FOREARM_MAX_BEND_RAD);
   armState.forearmBend = lerp(armState.forearmBend, clampedBend, ANGLE_SMOOTH_ALPHA);
+  forearmBone.rotation.order = 'YZX';
   forearmBone.rotation.z = armState.forearmBend;
+
+  const rawForeForward = computeForwardReachAngle(arm.worldElbow, arm.worldWrist);
+  if (rawForeForward !== null) {
+    const relForeYaw = clamp(rawForeForward - armState.forwardYaw, -0.75, 0.85);
+    armState.forearmYaw = lerp(armState.forearmYaw, relForeYaw, FORWARD_SMOOTH_ALPHA);
+  } else {
+    armState.forearmYaw = lerp(armState.forearmYaw, 0, DECAY_ALPHA);
+  }
+  forearmBone.rotation.y = armState.forearmYaw * forwardSign;
 }
 
 const SCRATCH_RIG_STATE = createRigSolverState();
@@ -233,6 +307,7 @@ export function updateGarmentRigFromLandmarks(
   spec: GarmentTemplateSpec,
   bones: GarmentBoneMap,
   rigState?: RigSolverState,
+  worldLandmarks?: ReadonlyArray<NormalizedLandmarkPoint>,
 ): void {
   if (!placement.anchored) {
     return;
@@ -283,9 +358,44 @@ export function updateGarmentRigFromLandmarks(
     );
     bones.Spine.rotation.z = spineSway;
     bones.Chest.rotation.z = -spineSway;
+
+    const wLeftS = worldLandmarks?.[TRACKED_LANDMARK_INDICES.LEFT_SHOULDER];
+    const wRightS = worldLandmarks?.[TRACKED_LANDMARK_INDICES.RIGHT_SHOULDER];
+    const wLeftH = worldLandmarks?.[TRACKED_LANDMARK_INDICES.LEFT_HIP];
+    const wRightH = worldLandmarks?.[TRACKED_LANDMARK_INDICES.RIGHT_HIP];
+    if (
+      wLeftS &&
+      wRightS &&
+      wLeftH &&
+      wRightH &&
+      Number.isFinite(wLeftS.z) &&
+      Number.isFinite(wRightS.z) &&
+      Number.isFinite(wLeftH.z) &&
+      Number.isFinite(wRightH.z)
+    ) {
+      const wMidSz = (wLeftS.z + wRightS.z) * 0.5;
+      const wMidHz = (wLeftH.z + wRightH.z) * 0.5;
+      const wMidSy = (wLeftS.y + wRightS.y) * 0.5;
+      const wMidHy = (wLeftH.y + wRightH.y) * 0.5;
+      const torsoMetric = Math.hypot(wMidSy - wMidHy, wMidSz - wMidHz);
+      if (torsoMetric > 0.2) {
+        const forwardLean = -(wMidSz - wMidHz);
+        const rawPitch = clamp(
+          Math.asin(clamp(forwardLean / torsoMetric, -0.32, 0.32)),
+          -CHEST_PITCH_MAX_RAD,
+          CHEST_PITCH_MAX_RAD,
+        );
+        state.chestPitchX = lerp(state.chestPitchX, rawPitch, CHEST_PITCH_ALPHA);
+      }
+    } else {
+      state.chestPitchX = lerp(state.chestPitchX, 0, DECAY_ALPHA);
+    }
+    bones.Chest.rotation.x = state.chestPitchX;
   } else {
     bones.Spine.rotation.z = 0;
     bones.Chest.rotation.z = 0;
+    state.chestPitchX = lerp(state.chestPitchX, 0, DECAY_ALPHA);
+    bones.Chest.rotation.x = state.chestPitchX;
   }
 
   // 2. Subtle Neck tilt toward Nose (0)
@@ -316,13 +426,48 @@ export function updateGarmentRigFromLandmarks(
   const leftWrist = landmarks[TRACKED_LANDMARK_INDICES.LEFT_WRIST];
   const rightWrist = landmarks[TRACKED_LANDMARK_INDICES.RIGHT_WRIST];
 
+  const wLeftS = worldLandmarks?.[TRACKED_LANDMARK_INDICES.LEFT_SHOULDER];
+  const wRightS = worldLandmarks?.[TRACKED_LANDMARK_INDICES.RIGHT_SHOULDER];
+  const wLeftE = worldLandmarks?.[TRACKED_LANDMARK_INDICES.LEFT_ELBOW];
+  const wRightE = worldLandmarks?.[TRACKED_LANDMARK_INDICES.RIGHT_ELBOW];
+  const wLeftW = worldLandmarks?.[TRACKED_LANDMARK_INDICES.LEFT_WRIST];
+  const wRightW = worldLandmarks?.[TRACKED_LANDMARK_INDICES.RIGHT_WRIST];
+
   const anatomicalLeftIsScreenLeft = leftShoulder.x <= rightShoulder.x;
   const screenLeftArm: ArmChainLandmarks = anatomicalLeftIsScreenLeft
-    ? { shoulder: leftShoulder, elbow: leftElbow, wrist: leftWrist }
-    : { shoulder: rightShoulder, elbow: rightElbow, wrist: rightWrist };
+    ? {
+        shoulder: leftShoulder,
+        elbow: leftElbow,
+        wrist: leftWrist,
+        worldShoulder: wLeftS,
+        worldElbow: wLeftE,
+        worldWrist: wLeftW,
+      }
+    : {
+        shoulder: rightShoulder,
+        elbow: rightElbow,
+        wrist: rightWrist,
+        worldShoulder: wRightS,
+        worldElbow: wRightE,
+        worldWrist: wRightW,
+      };
   const screenRightArm: ArmChainLandmarks = anatomicalLeftIsScreenLeft
-    ? { shoulder: rightShoulder, elbow: rightElbow, wrist: rightWrist }
-    : { shoulder: leftShoulder, elbow: leftElbow, wrist: leftWrist };
+    ? {
+        shoulder: rightShoulder,
+        elbow: rightElbow,
+        wrist: rightWrist,
+        worldShoulder: wRightS,
+        worldElbow: wRightE,
+        worldWrist: wRightW,
+      }
+    : {
+        shoulder: leftShoulder,
+        elbow: leftElbow,
+        wrist: leftWrist,
+        worldShoulder: wLeftS,
+        worldElbow: wLeftE,
+        worldWrist: wLeftW,
+      };
 
   solveArmBones(
     'left',

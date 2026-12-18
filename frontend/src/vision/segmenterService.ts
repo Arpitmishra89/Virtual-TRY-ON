@@ -102,6 +102,14 @@ export class SegmenterService {
     this.frameCounter = 0;
   }
 
+  public setFrameStride(stride: number): void {
+    this.config.frameStride = Math.max(0, Math.round(stride));
+  }
+
+  public getFrameStride(): number {
+    return this.config.frameStride;
+  }
+
   public async init(preferredDelegate?: PoseDelegate): Promise<{ delegate: PoseDelegate }> {
     if (this.disposed) {
       throw {

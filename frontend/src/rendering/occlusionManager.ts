@@ -230,7 +230,7 @@ export class OcclusionManager {
     // so it blocks the interior back collar wall cleanly without leaving vertical collar ears.
     const nose = landmarks[TRACKED_LANDMARK_INDICES.NOSE];
     const neckTopX = nose?.isValid ? sMidX + (nose.x - sMidX) * 0.35 : sMidX;
-    const neckBottomY = sMidY + shoulderW * 0.02;
+    const neckBottomY = sMidY + shoulderW * 0.08;
     const neckTopY = nose?.isValid
       ? Math.max(sMidY + shoulderW * 0.22, Math.min(sMidY + shoulderW * 0.46, nose.y - shoulderW * 0.08))
       : sMidY + shoulderW * 0.34;
@@ -356,15 +356,19 @@ export class OcclusionManager {
     }
 
     const elbowZ = mapWorldDepthToSceneZ(worldLandmarks?.[elbowIdx], this.depthContext, 0);
-    const upperArmRadius = shoulderW * 0.085;
+    const upperArmRadius = shoulderW * 0.075;
 
-    // Show upper-arm occluder only when arm turns forward in front of torso
-    if (this.depthContext.valid && Math.max(shoulderZ, elbowZ) > chestForearmThresholdZ * 0.7) {
+    // Activate upper-arm occluder only when the elbow itself moves in front of the chest,
+    // starting 30% down the arm so the shoulder cap never punches a hole through the shirt seam.
+    if (this.depthContext.valid && elbowZ > chestForearmThresholdZ * 0.9) {
+      const startX = shoulder.x + (elbow.x - shoulder.x) * 0.3;
+      const startY = shoulder.y + (elbow.y - shoulder.y) * 0.3;
+      const startZ = shoulderZ + (elbowZ - shoulderZ) * 0.3;
       this.orientCapsuleBetween(
         upperArmMesh,
-        shoulder.x,
-        shoulder.y,
-        shoulderZ,
+        startX,
+        startY,
+        startZ,
         elbow.x,
         elbow.y,
         elbowZ,

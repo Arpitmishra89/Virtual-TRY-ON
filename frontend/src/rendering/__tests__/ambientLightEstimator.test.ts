@@ -37,5 +37,37 @@ describe('ambientLightEstimator & procedural fabric normal map', () => {
     expect(normalMap.repeat.x).toBe(6);
     normalMap.dispose();
   });
+
+  it('tracks key-light direction X toward the brighter side of the sampled frame', () => {
+    // 4x4 grid: left two columns dark (30), right two columns bright (230)
+    const rightBright = new Uint8ClampedArray(4 * 4 * 4);
+    for (let row = 0; row < 4; row += 1) {
+      for (let col = 0; col < 4; col += 1) {
+        const v = col >= 2 ? 230 : 30;
+        const idx = (row * 4 + col) * 4;
+        rightBright[idx] = v;
+        rightBright[idx + 1] = v;
+        rightBright[idx + 2] = v;
+        rightBright[idx + 3] = 255;
+      }
+    }
+    const rightEst = computeAmbientLightEstimate(rightBright, 4);
+    expect(rightEst.lightDirX).toBeGreaterThan(1.0);
+
+    // 4x4 grid: left two columns bright, right two columns dark
+    const leftBright = new Uint8ClampedArray(4 * 4 * 4);
+    for (let row = 0; row < 4; row += 1) {
+      for (let col = 0; col < 4; col += 1) {
+        const v = col < 2 ? 230 : 30;
+        const idx = (row * 4 + col) * 4;
+        leftBright[idx] = v;
+        leftBright[idx + 1] = v;
+        leftBright[idx + 2] = v;
+        leftBright[idx + 3] = 255;
+      }
+    }
+    const leftEst = computeAmbientLightEstimate(leftBright, 4);
+    expect(leftEst.lightDirX).toBeLessThan(-1.0);
+  });
 });
 

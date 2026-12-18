@@ -31,6 +31,7 @@ export interface PlacementOptions {
   mirrored?: boolean;
   worldLandmarks?: ReadonlyArray<NormalizedLandmarkPoint>;
   timestampMs?: number;
+  fitScaleMultiplier?: number;
 }
 
 export function createGarmentPlacementResult(): GarmentPlacementResult {
@@ -271,7 +272,8 @@ export function computeGarmentPlacement(
     hipFallbackActive = true;
   }
 
-  const scaleX = (effectiveShoulderWidth * GARMENT_SHOULDER_FIT_MULTIPLIER) / spec.torsoWidth;
+  const fitMult = clamp(options.fitScaleMultiplier ?? 1, 0.8, 1.3);
+  const scaleX = ((effectiveShoulderWidth * GARMENT_SHOULDER_FIT_MULTIPLIER) / spec.torsoWidth) * fitMult;
   const scaleY = (torsoHeight * GARMENT_TORSO_HEIGHT_MULTIPLIER) / spec.torsoLength;
   const scaleZ = scaleX;
 
